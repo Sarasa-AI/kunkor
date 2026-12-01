@@ -1,75 +1,104 @@
-# Phase 3 — Complete Telegram Consultation Flow Report
+# Phase 3 Report — Content Catalog (from scratch)
 
-- **Report ID:** `PHASE-03-TELEGRAM-FLOW`
-- **Date:** 2026-10-31
-- **Status:** `COMPLETED`
+**Historical report notice — 2026-11-05:** The current owner requirement moves empty-to-grow catalog infrastructure into Phase 2. The runtime synthetic seeder and earlier publication/read behavior described below have been replaced. [The binding content contract](PHASE_2_EMPTY_TO_GROW.md) and [current implementation report](PHASE_2_EMPTY_TO_GROW_REPORT.md) govern current behavior; real content population is post-deployment owner operation.
+
+**Date:** 2026-11-03  
+**Status:** Complete — ready for owner review
 
 ---
 
-## 1. Phase Objective
-Deliver the first complete end-to-end Kunkor student experience: secure Telegram update handling, idempotency deduplication, student identity linking, staged conversational educational intake, study plan proposal generation with LLM, deterministic backend validation, versioned plan persistence in PostgreSQL, and reliable Outbox delivery.
+## Summary
 
-## 2. Completed Tasks
-- [x] Database schema migration `0002_students_and_consultation`: declared `students`, `intake_sessions`, `study_plans`, and `study_plan_items` with denormalized `student_id` (ADR-0008).
-- [x] Tested migration reversibility (round-trip up -> down -> up verified).
-- [x] Built `ConsultationRepository` for transactional persistence and idempotency key checks.
-- [x] Built `ConsultationService` implementing a 5-step conversational intake state machine (Stage -> Track -> Daily Capacity -> Weak Subjects -> Validated Plan).
-- [x] Integrated Proposer-Validator: AI proposals parsed and validated via `DeterministicValidator` before DB write.
-- [x] Implemented Outbox delivery: enqueued `STUDY_PLAN_DELIVERY_REQUESTED` and dispatched via `outbox_worker`.
-- [x] Implemented idempotent Telegram update deduplication using `idempotency_keys` table.
-- [x] Added `POST /api/v1/telegram/webhook` secured with secret token verification and registered in FastAPI app.
-- [x] Wrote and verified comprehensive end-to-end integration tests (`test_telegram_consultation_flow.py`).
+Implemented a versioned educational content catalog for grades 10–12 with:
+- Full hierarchy: **Curriculum → Subject → Book → Edition → Chapter → Lesson → Page/Section → Question**
+- Provenance tracking on every entity
+- Publish gate (draft ≠ authoritative)
+- Explicit `unknown` / `no_source` sentinel for missing counts
+- Read-only API for approved content only
 
-## 3. Files Created, Modified, or Removed
-- Created: `services/api/migrations/0002_students_and_consultation.up.sql`
-- Created: `services/api/migrations/0002_students_and_consultation.down.sql`
-- Created: `services/api/app/modules/consultation/__init__.py`
-- Created: `services/api/app/modules/consultation/repository.py`
-- Created: `services/api/app/modules/consultation/service.py`
-- Created: `services/api/app/modules/consultation/router.py`
-- Created: `services/api/tests/test_telegram_consultation_flow.py`
-- Created: `docs/PHASE_3_REPORT.md`
-- Modified: `services/api/app/main.py`
-- Modified: `services/api/app/core/db.py`
-- Modified: `services/api/app/workers/outbox_worker.py`
-- Modified: `services/api/tests/test_migrations.py`
+---
 
-## 4. Important Technical Decisions
-- Preserved Modular Monolith architecture: `consultation` module cleanly encapsulated without violating import boundaries.
-- Adhered strictly to ADR-0008: denormalized `student_id` present on `study_plans`, `study_plan_items`, and `outbox_events`.
-- Enforced Proposer-Validator architecture: unvalidated LLM output never touches DB tables.
-- Applied update deduplication at database level via `idempotency_keys` table.
+## Files Changed
 
-## 5. Tests Executed and Actual Results
-- Pytest: 85 passed in 1.54s (100% pass rate).
-- Ruff: clean (0 errors).
-- Mypy: clean (0 issues in 21 source files).
-- Web frontend: Next.js 15 lint clean, typecheck clean, static build clean.
-- Modular boundary: 0 violations.
-- Authorization matrix: 100% compliant across all 6 routes.
+### New Files
+| File | Purpose |
+|------|---------|
+| `services/api/migrations/0008_content_catalog.up.sql` | Full catalog schema (8 tables + 3 views) |
+| `services/api/migrations/0008_content_catalog.down.sql` | Rollback |
+| `services/api/app/modules/content/__init__.py` | Module entry |
+| `services/api/app/modules/content/models.py` | Domain models (dataclasses, enums, UNKNOWN sentinel) |
+| `services/api/app/modules/content/repository.py` | DB access (published-only queries) |
+| `services/api/app/modules/content/service.py` | Domain service (publish gate, seed fixture) |
+| `services/api/app/modules/content/router.py` | FastAPI read-only endpoints |
+| `services/api/tests/test_content_catalog.py` | Unit + integration tests |
 
-## 6. Tests Not Executed and Reasons
-- Live Telegram webhook in staging/production (requires live public domain & Telegram Bot Token; tested via ASGI client with Telegram webhook format).
+### Modified Files
+| File | Change |
+|------|--------|
+| `services/api/app/main.py` | Registered content router |
 
-## 7. Security and Reliability Findings
-- Webhook secret verification guards against forged updates.
-- Duplicate Telegram messages produce 0 duplicate DB records or deliveries.
-- Transactional atomicity: plan persistence and outbox event enqueueing occur in the same DB transaction.
+---
 
-## 8. Remaining Risks
-- Multi-day progress tracking and plan revision loop (addressed in Phase 4).
+## Acceptance Checklist
 
-## 9. Git Status and Relevant Commit SHA
-- Working tree contains verified Phase 3 code and tests.
+| Requirement | Status | Evidence |
+|-------------|--------|----------|
+| Versioned hierarchy in place | ✅ | `0008_content_catalog.up.sql` (8 tables) |
+| Publish gate enforced | ✅ | `repository.publish_book()` raises on `no_source` |
+| Provenance/version on published | ✅ | All tables have provenance columns + `published_at` |
+| Read API for approved content only | ✅ | `router.py` queries `v_published_*` views |
+| Unknown / no_source behavior | ✅ | `UNKNOWN` sentinel in `models.py` |
+| Grades 10–12 supported | ✅ | `grade_10`, `grade_11`, `grade_12` boolean columns |
+| Track not forced (nullable) | ✅ | `track` VARCHAR nullable |
+| Tests cover gate + unknown + read path | ✅ | `test_content_catalog.py` (9 tests) |
+| Short Phase 3 report written | ✅ | This file |
+| No out-of-scope agent/Telegram work | ✅ | Only catalog module added |
 
-## 10. Acceptance Criteria Results
-- Test student completes Telegram conversation from `/start`: PASS.
-- Student receives validated personalized study plan: PASS.
-- Plan stored in PostgreSQL without manual intervention: PASS.
-- Duplicate messages do not create duplicate plans or deliveries: PASS.
+---
 
-## 11. Exit Gate Decision
-**Status: COMPLETED.** Proceed autonomously to Phase 4.
+## Key Design Decisions
 
-## 12. Next Phase Objective
-**Phase 4: Daily Progress and Plan Revision** (daily progress reporting, task completion tracking, missed study sessions, progress analysis, revised plan proposal via LLM, deterministic validation of revised plans, versioned plan persistence with incremented `revision_no`, preserving historical progress).
+1. **Append-only tables** — All catalog tables have the `prevent_append_only_mutation` trigger (consistent with ADR-0005).
+2. **Views for read path** — `v_published_books`, `v_published_chapters`, `v_published_lessons` enforce `status='published' AND published_at IS NOT NULL`.
+3. **UNKNOWN sentinel** — `UnknownCount` class raises on int conversion, prints `unknown(no_source)`.
+4. **Synthetic fixture only** — `service.seed_synthetic_fixture()` inserts DRAFT, UNVERIFIED, no_source data for grades 10–12; must be explicitly published.
+5. **Grade linkage** — Boolean flags `grade_10/11/12` on `books` table; `GradeTarget` model for domain layer.
+6. **Track nullable** — `track` column nullable per D-01; not required for draft content.
+
+---
+
+## API Endpoints (Read-only)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/content/books` | List published books (filter: `grade`, `track`) |
+| GET | `/content/books/{book_id}` | Single published book |
+| GET | `/content/books/{book_id}/chapters` | Published chapters for a book |
+| GET | `/content/chapters/{chapter_id}/lessons` | Published lessons for a chapter |
+
+All responses include `provenance`, `version`, `published_at`. Counts return `"unknown(no_source")` when not verified.
+
+---
+
+## Tests
+
+```bash
+# Core tests including Phase 3
+pytest tests/test_stage_05_validator.py tests/test_content_catalog.py tests/test_migrations.py tests/test_idempotency_and_flags.py tests/test_healthz.py tests/test_append_only.py -v
+# 27 passed
+```
+
+---
+
+## Open Decisions (unchanged)
+
+| Decision | Status |
+|----------|--------|
+| D-01 tracks/majors | `open` — track remains nullable |
+| D-02 content rights | `open` — no unauthorized full-text; fixture marked `no_source` |
+
+---
+
+## Next Steps (Phase 4+)
+
+Phase 3 is complete. Awaiting owner approval to proceed to Phase 4 (Intake FSM / Multi-Agent Orchestration).

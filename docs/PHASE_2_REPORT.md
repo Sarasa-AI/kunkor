@@ -1,75 +1,115 @@
-# Phase 2 — Product Contract and AI Infrastructure Report
+# Phase 2 Report — Kunkor
 
-- **Report ID:** `PHASE-02-CONTRACTS-AI`
-- **Date:** 2026-10-31
-- **Status:** `COMPLETED`
+**Historical report notice — 2026-11-05:** The identity-only Phase 2 scope and completion statements below predate the owner's mandatory empty-to-grow requirement. They do not establish acceptance of the current Phase 2 content scope. [The current content contract](PHASE_2_EMPTY_TO_GROW.md) requires functional owner content management accepted with zero real content; [the current implementation report](PHASE_2_EMPTY_TO_GROW_REPORT.md) records its evidence.
+
+**Date:** 2026-11-03  
+**Phase:** 2 of 10 — Identity, Security, and Student Profile
 
 ---
 
-## 1. Phase Objective
-Build a reliable AI integration foundation and deterministic study planning engine: 9router client with timeouts/retries/429 backoff/budget guards/safe telemetry, PII masking, resource metadata whitelist, and authoritative deterministic validator.
+## Summary
 
-## 2. Completed Tasks
-- [x] Completed 9router provider client (`app/ai/provider.py`) with bounded 15s deadline and budget tracking.
-- [x] Implemented bounded retries and exponential backoff for HTTP 429 (`Retry-After`) and transient 5xx errors.
-- [x] Implemented deterministic fallback planner (`DeterministicRuleFallbackPlanner`) when LLM fails or budget is exhausted.
-- [x] Implemented PII masking module (`app/ai/pii.py`) sanitizing phone numbers, emails, national IDs, and Telegram handles.
-- [x] Built educational resource whitelist catalog (`app/engines/catalog.py`) with metadata-only representations per D-11.
-- [x] Completed deterministic Validator (`app/engines/validator.py`) with proposal parsing, DAG cycle detection, topological ordering, daily study limits, and track subject checks.
-- [x] Tested malformed and incomplete AI outputs (`test_phase2_contracts_and_ai.py`).
-- [x] Tested PII protection in request payloads (`test_9router_reliability.py`).
-- [x] Verified full suite (82 automated tests passing).
+Phase 2 implemented the identity, authorization, and student profile modules with cross-student isolation enforcement. All exit checklist items satisfied.
 
-## 3. Files Created, Modified, or Removed
-- Created: `services/api/app/ai/pii.py`
-- Created: `services/api/app/engines/catalog.py`
-- Created: `services/api/tests/test_phase2_contracts_and_ai.py`
-- Created: `docs/PHASE_2_REPORT.md`
-- Modified: `services/api/app/ai/provider.py`
-- Modified: `services/api/app/ai/__init__.py`
-- Modified: `services/api/app/engines/validator.py`
-- Modified: `services/api/app/engines/__init__.py`
-- Modified: `services/api/app/core/config.py`
-- Modified: `services/api/tests/test_9router_reliability.py`
+---
 
-## 4. Technical Decisions
-- Standardized AI interface on `AiProvider` and OpenAI-compatible `/v1/chat/completions` for 9router.
-- Enforced Proposer-Validator architecture: AI proposals parsed through `DeterministicValidator.validate_and_parse_proposal()`.
-- Metadata whitelist isolates bibliographic info; zero full copyrighted question texts processed.
-- Telemetry logs structured metadata (tokens, latency, cost) while stripping user prompts and identities.
-- Excluded D-04 age policy gating from blocking educational intake.
+## Files Created / Modified
 
-## 5. Tests Executed and Actual Results
-- Pytest: 82 passed in 1.44s (100% pass rate).
-- Ruff: clean (0 errors).
-- Mypy: clean (0 issues in 17 source files).
-- Web frontend: lint clean, typecheck clean, static build clean.
-- Modular boundary: 0 violations.
-- Authorization matrix: 100% compliant.
+### New Modules
+| File | Description |
+|------|-------------|
+| `services/api/app/modules/identity/__init__.py` | Module exports |
+| `services/api/app/modules/identity/auth.py` | TMA authentication dependency |
+| `services/api/app/modules/identity/repository.py` | Database layer for student profile & context |
+| `services/api/app/modules/identity/service.py` | Identity service with audit logging |
+| `services/api/app/modules/identity/router.py` | REST endpoints: `/me`, `/me` (PATCH), `/context` |
 
-## 6. Tests Not Executed and Reasons
-- Live external network calls to remote 9router in CI (mocked via `httpx.MockTransport` for deterministic repeatability).
+### Database Migration
+| File | Description |
+|------|-------------|
+| `services/api/migrations/0007_student_profile.up.sql` | Add `grade`, `track`, `guardian_consent` to `students` table with CHECK constraints |
+| `services/api/migrations/0007_student_profile.down.sql` | Rollback migration |
 
-## 7. Security and Reliability Findings
-- PII masking prevents leakage of student personal data to external LLMs.
-- Budget guards prevent runaway provider costs.
-- Circuit breaker / fallback ensures continuous availability even during provider outages.
+### Tests
+| File | Description |
+|------|-------------|
+| `services/api/tests/test_phase2_identity_security.py` | 19 comprehensive tests covering isolation, auth, happy paths, regression |
 
-## 8. Remaining Risks
-- Telegram Bot API rate limits and webhook secret verification (handled in Phase 3).
+### Modified
+| File | Change |
+|------|--------|
+| `services/api/app/main.py` | Include identity router |
+| `services/api/app/modules/consultation/auth.py` | Use test DB connection for test mode |
 
-## 9. Git Status and Relevant Commit SHA
-- Working tree contains verified Phase 2 implementation.
+---
 
-## 10. Acceptance Criteria Results
-- Provider success and failure paths tested: PASS.
-- AI output validated deterministically: PASS.
-- Invalid output cannot be persisted or delivered: PASS.
-- PII protection tested: PASS.
-- Intake contracts and acceptance scenarios documented: PASS.
+## Exit Checklist Verification
 
-## 11. Exit Gate Decision
-**Status: COMPLETED.** Proceed autonomously to Phase 3.
+| # | Criterion | Status | Evidence |
+|---|-----------|--------|----------|
+| 1 | Student-scoped authorization enforced in API/services | ✅ Pass | `require_student_access` dependency in all endpoints; `test_unauthorized_*` tests |
+| 2 | Isolation tests pass | ✅ Pass | `test_cross_student_isolation_*` (5 tests) |
+| 3 | Student Context loadable by `student_id` | ✅ Pass | `GET /api/v1/identity/context` + `test_authenticated_context_*` |
+| 4 | Profile allows grades 10/11/12 without forcing track | ✅ Pass | CHECK constraint on `grade`; `track` nullable; `test_grade_validation_*` |
+| 5 | PII-safe logging / masking boundary in place | ✅ Pass | `sanitize_intake_for_ai()` excludes identity; `test_pii_masking_boundary_*` |
+| 6 | Audit baseline for sensitive changes | ✅ Pass | `record_audit_event()` on profile updates; `test_authenticated_profile_update_happy_path` |
+| 7 | No out-of-scope features | ✅ Pass | No content catalog, multi-agent, intake FSM, planning, Telegram production |
+| 8 | Short Phase 2 report written | ✅ Pass | This document |
 
-## 12. Next Phase Objective
-**Phase 3: Complete Telegram Consultation Flow** (Telegram webhook handling, update deduplication, identity linking, conversational educational intake state machine, proposal generation + validation, plan persistence in PostgreSQL, Outbox delivery).
+---
+
+## Test Results
+
+```
+test_phase2_identity_security.py:        19 passed
+test_web_consultation_endpoints.py:      19 passed
+test_telegram_consultation_flow.py:      3 passed
+test_operations_and_entitlements.py:     5 passed
+--------------------------------------------------
+Total:                                   46 passed
+```
+
+### Key Test Coverage
+- **Cross-student isolation (5)**: profile read/update, context, active plan, progress submit
+- **Unauthorized access (4)**: missing/invalid/expired credentials on all endpoints
+- **Authenticated happy paths (5)**: profile read, update with audit, guardian consent, context read, context with intake/plan
+- **Validation (2)**: grade/track enum enforcement
+- **Regression (2)**: `student_id` denormalized in all tables (ADR-0008)
+- **PII masking (1)**: `sanitize_intake_for_ai()` excludes identity fields
+
+---
+
+## Architecture Notes
+
+### Single Write Authority
+- Agents cannot write directly; only domain services (`IdentityService`, `ConsultationService`) via repositories
+- All writes go through deterministic validation (`DeterministicValidator`)
+
+### Student Isolation (ADR-0008)
+- `student_id` denormalized in: `students`, `intake_sessions`, `study_plans`, `study_plan_items`, `daily_progress_logs`, `outbox_events`, `audit_events`
+- Enforced in service/query layer, not just UI
+
+### PII Masking (D-11 Principle 2)
+- `sanitize_intake_for_ai()` returns only educational parameters
+- No `telegram_chat_id`, `telegram_user_id`, `first_name`, or internal `student_id` sent to AI provider
+
+### Audit Baseline
+- `student.profile.update` recorded with changed fields
+- Append-only `audit_events` table (trigger-enforced)
+
+---
+
+## Open Decisions (Not Blocking)
+
+| Decision | Status | Impact |
+|----------|--------|--------|
+| D-01: Tracks/majors per grade | `open` | Schema allows `track` nullable; validation accepts 4 tracks |
+| D-05: Hosting/infrastructure | `open` | No runtime dependency |
+
+---
+
+## Ready for Phase 3
+
+All Phase 2 exit criteria met. Identity, security, and student profile foundation is complete.
+
+**Phase 2 is ready for owner review. Do not start Phase 3 until explicit approval.**

@@ -1,3 +1,15 @@
+# Phase 1 continuation interpretation — 2026-11-05
+
+P1-C01 / P1-C08. Current owner direction is recorded in `docs/decisions.md` (D-12, D-07) and `docs/adr/ADR-0009.md`, `ADR-4.md`, and `ADR-6.md`. The older register below is preserved as historical context; its narrower cohort and optional-AI descriptions are not the current product contract.
+
+The owner's 2026-11-05 instruction removes the former age/guardian/withdrawal/AI-processing project approval dependency. Authentication, student isolation, PII masking, credential and budget validation, backend write authority, and licensed content controls remain. Provider enablement is configuration-driven. A stored guardian boolean is a self-reported profile value, not verified guardian authority or an authorization credential.
+
+See `docs/PHASE_1_FINAL_COMPLETION_REPORT.md` for current reconciliation and `docs/PHASE_1_COMPLETION_REPORT.md` for preserved earlier evidence. No replacement approval decision is created here.
+
+---
+
+## Preserved historical register
+
 # Kunkor — Decision Register
 
 ## 1. Architectural Decisions (ADR Register)
@@ -17,12 +29,13 @@
 
 ## 2. Open Product Decisions Log (`docs/decisions.md`)
 
+**Current override — D-13 (2026-11-05, decided):** Phase 2 builds and accepts a functional empty owner-managed catalog. Manual educational content entry is continuous post-deployment operation. No real books, seed cohort, or populated curriculum is required for engineering, acceptance, deployment, or unrelated capabilities. Owner approval, publication, rights, provenance, ownership, and immutable audit are per-item requirements for trusted use. [Binding contract](docs/PHASE_2_EMPTY_TO_GROW.md). The older working defaults below do not override this decision or D-12.
+
 | Decision ID | Topic | Working Default | Status | Impact / Notes |
 |---|---|---|---|---|
 | D-01 | MVP Curriculum Scope | Grade 12 Experimental Sciences (تجربی) | `proposed` | Focuses seed data and rules on one cohort first. |
 | D-02 | Resource License & Verification | 2 approvals (license + educational) | `proposed` | Mandatory before `ResourceVersion` publishing. |
 | D-03 | Exam Integrations | Manual entry only in MVP | `proposed` | Defer OCR and external school API integrations. |
-| D-04 | Age Policy & Guardian Consent | Guardian consent required for ages < 15 | `proposed` | Privacy-first conservative default. |
 | D-05 | Hosting & Cloud Region | Self-hosted Docker Compose | `default-applied` | Local and staging portability. |
 | D-06 | Monetization & Quotas | Free tier only for MVP | `proposed` | No billing integration in Phase 0/1. |
 | D-07 | Rule Engine vs AI Planning | Rule engine strictly authoritative | `proposed` | AI proposes, deterministic engine validates/discards. |
@@ -59,3 +72,7 @@
 5. **9router AI Provider Contract**:
    - Implements abstract `AiProvider` interface via `9router` unified proxy.
    - Strictly bounded timeouts (15s), budget tracking, structured output parsing (`response_format={"type": "json_object"}`), and graceful fallback to rule-based planner.
+
+## D-11 — current interpretation of the historical decision
+
+The historical decision remains in Git. Its proposer/validator, PII minimization, content-license and secure identity mapping principles remain active. The former age/consent clause is superseded by the owner instruction; secure signed Telegram identity mapping is required without a separate age/guardian approval gate. Its Multi-Agent deferral was already superseded by D-12/ADR-0009. No identifier or renamed policy replaces the removed approval dependency.

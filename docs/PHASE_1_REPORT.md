@@ -1,75 +1,106 @@
-# Phase 1 — Baseline Verification and Repository Stabilization Report
+# Current five-phase reconciliation — 2026-11-05
 
-- **Report ID:** `PHASE-01-BASELINE`
-- **Date:** 2026-10-31
-- **Evaluated Commit:** `b22e4c02c58330bffd8fdf7972533dccc70b16dc`
-- **Status:** `IN_PROGRESS` (current corrective verification)
+The historical ten-phase documentation report below does not certify the current production deployment. Current local foundation: PHASE_1_LOCAL_VERIFIED. Actual baseline GitHub CI passed; current uncommitted code is UNTESTED remotely and actual production is UNTESTED. The former project approval dependency has been removed. See PHASE_1_FINAL_COMPLETION_REPORT.md for the current exit decision.
 
 ---
 
-## Current corrective status (2026-11-01)
+# گزارش فاز ۱ — Kunkor
 
-The remaining sections record the historical b22e4c0 baseline, not current acceptance. Current committed HEAD `6c49c8b86efbd2fd83864e47fb30cd78439b6649` has verified green remote [CI run 41267511951](https://github.com/Sarasa-AI/kunkor/actions/runs/41267511951): 95 passed, 1 warning, all three jobs successful. Uncommitted fixes are not covered by that run.
+**نسخه:** ۱.۰  
+**تاریخ:** ۲۰۲۶-۱۱-۰۳  
+**فاز:** ۱ از ۱۰ — قرارداد و معماری پایه
 
-Corrective work disables external AI/delivery by default, removes usable default admin credentials, validates provider limits and credential aliases. Verification remains pending final local synthetic checks. No provider, Telegram, real-user pilot, deployment, live DB or recovery drill authorized/executed in this corrective pass. Destructive schema rollback proves recreation, not data preservation. Worker delivery and concurrency/recovery proof require separate verification. The static authz checker and two-pattern secret scan have limited coverage. D-11 remains required; D-04 age policy excluded.
+---
 
-The approved roadmap is: baseline; AI/contracts/validator; Telegram consultation; progress/revisions; resources/offline evaluation; security/operations/recovery/cost; controlled real pilot; release. Historical phase numbering does not redefine it.
+## خلاصه اجرایی
 
-## 1. Phase Objective
-Establish a reliable, auditable baseline for development: verify remote CI, audit security, database, worker/outbox, and inventory.
+فاز ۱ قرارداد محصول MVP و معماری پایه را نهایی کرد. چهار تصمیم قطعی (محدوده پایه ۱۰–۱۲، خودمختاری Full، Multi-Agent از ابتدا، بانک محتوا از صفر) در D-12 و ADR-0009 ثبت شده‌اند. Product Contract و معیارهای موفقیت قابل‌سنجش ایجاد شدند. تصمیم‌های باز اصلی (رشته، حقوق محتوا، زیرساخت، بودجه مدل) با مالک و تأثیر تأخیر مستند شدند. هیچ کد محصول جدید اضافه نشد.
 
-## 2. Completed Tasks
-- [x] Verified remote CI execution (GitHub Actions Run `41261067230` on commit `b22e4c0` - conclusion: `success`).
-- [x] Reviewed R01 documentation (`R01_CI_VERIFICATION_REPORT.md`).
-- [x] Reviewed repository inventory (`docs/STAGE_0_REPOSITORY_INVENTORY.md`).
-- [x] Reviewed security audit findings (SEC-01 through SEC-06 resolved and verified).
-- [x] Reviewed database migrations, reversibility, and non-disposable DB isolation guard (`test_migrations.py`).
-- [x] Reviewed worker and outbox reliability (bounded retries, transaction isolation, dead-letter logging).
-- [x] Reviewed existing test scenarios (30 scenarios across 5 stages in `docs/test-scenarios/`).
-- [x] Reviewed working tree and uncommitted Stage 0.5 prototypes (`app/ai/provider.py`, `app/engines/validator.py`, `app/schemas/planning.py`).
+---
 
-## 3. Files Created, Modified, or Removed
-- Updated: `R01_CI_VERIFICATION_REPORT.md`
-- Created: `docs/PHASE_1_REPORT.md`
+## فایل‌های ایجاد یا تغییر یافته
 
-## 4. Technical Decisions
-- Preserved ADR-0001 through ADR-0008.
-- Preserved D-11 principles (Proposer-Validator, PII masking, resource whitelist, modular monolith).
-- Applied owner instruction regarding D-04: age-policy / guardian consent not a blocker for MVP.
+| فایل | عملیات |
+|------|--------|
+| `docs/PHASE_1_PLAN.md` | ایجاد — برنامه اجرایی فاز ۱ |
+| `docs/PRODUCT_CONTRACT_MVP.md` | ایجاد — قرارداد کامل MVP |
+| `docs/PHASE_1_SUCCESS_CRITERIA.md` | ایجاد — معیارها و دروازه خروج |
+| `docs/PROGRESS.md` | به‌روزرسانی — وضعیت فاز ۱ به «تکمیل» |
+| `docs/PHASE_1_REPORT.md` | ایجاد — این گزارش |
 
-## 5. Tests Executed and Actual Results
-- Pytest: 65 passed in 0.42s (all 9 security, 30 scenarios, 10 validator, 5 9router, 11 DB/worker/healthz tests).
-- Ruff: clean (0 errors).
-- Mypy: clean (0 issues in 15 source files).
-- Web frontend: Next.js 15 lint clean, typecheck clean, production static build clean, 0 npm audit CVEs.
-- Import boundary check: 0 violations.
-- Authorization matrix: 100% compliant.
+---
 
-## 6. Tests Not Executed and Reasons
-- Live Telegram webhook tests (deferred to Phase 3).
+## تصمیم‌های اضافه یا به‌روزرسانی شده
 
-## 7. Security and Reliability Findings
-- Wildcard CORS eliminated; credentials guarded.
-- Production environment enforces secret checks.
-- Outbox worker bounded to max 5 retries.
+| کد | موضوع | وضعیت | توضیح |
+|----|--------|-------|-------|
+| D-12 | جهت محصول و معماری | `decided` | قطعی — پایه ۱۰–۱۲، Full autonomía، Multi-Agent، Content from scratch |
+| D-10 | Vision Reset اولیه | `superseded` | منسوخ توسط D-12 |
+| D-07 | نقش AI در تصمیم | `decided` | هم‌راستا با ADR-0009/4 — AI پیشنهاددهنده، Validator اجرا |
+| ADR-0009 | معماری Multi-Agent | `Accepted` | موجود و ثابت |
+| ADR-4 | تفکیک استدلال AI / Validator | `accepted (اصلاح‌شده)` | اصلاح‌شده تحت ADR-0009 |
+| ADR-6 | Provider abstraction + Fallback | `accepted (اصلاح‌شده)` | اصلاح‌شده تحت ADR-0009 |
 
-## 8. Remaining Risks
-- External 9router API availability and rate limits (addressed in Phase 2).
+---
 
-## 9. Git Status and Commit SHA
-- Commit: `b22e4c02c58330bffd8fdf7972533dccc70b16dc`
-- Working tree clean / prototype files preserved.
+## تصمیم‌های باز باقی‌مانده
 
-## 10. Acceptance Criteria Results
-- CI is green on known commit: PASS (`41261067230`).
-- Repository inventory documented: PASS.
-- Security and database/worker audit reports available: PASS.
-- Critical blockers resolved: PASS.
-- Git working tree understood: PASS.
-- Existing work preserved: PASS.
+| کد | موضوع | وضعیت | مالک | تأثیر تأخیر |
+|----|--------|-------|------|-------------|
+| D-01 | رشته/شاخه تحصیلی (ریاضی/تجربی/انسان) هر پایه | `open` | Product Owner | بلاک فاز ۳ (Content seed) |
+| D-02 | حقوق و مجوز محتوا | `open` | Legal / Product | بلاک فاز ۳ (Publish) |
+| D-05 | میزبانی و زیرساخت | `open` | Infra | بلاک فاز ۴+ (Deploy) |
+| — | بودجه مدل (سقف روزانه/ماهانه) | `proposed` | Product / Finance | عدد نهایی فاز ۴؛ Policy در Product Contract |
 
-## 11. Exit Gate Decision
-**Historical decision: COMPLETED at b22e4c0. Current corrective gate: IN_PROGRESS pending final verification.**
+> پیش‌فرض‌های محافظه‌کارانه در Product Contract اعمال شده‌اند تا فاز ۲/۳/۴ بتوانند با D-12 قطعی موازی آغاز شوند.
 
-## 12. Next Phase Objective
-**Phase 2: Product Contract and AI Infrastructure** (complete 9router client with retries/429 backoff/telemetry, finalize schemas, deterministic validator with malformed output handling, resource whitelist, PII protection tests).
+---
+
+## نتیجه چک‌لیست خروج فاز ۱
+
+| مورد | نتیجه |
+|------|-------|
+| ADR-0009 و ADR-4/6 اصلاح‌شده موجود و هم‌راستا | ✅ Pass |
+| D-12 ثبت شده و D-10 منسوخ | ✅ Pass |
+| Product Contract کامل و غیرنابهم | ✅ Pass |
+| معیارهای موفقیت قابل‌سنجش سطح محصول | ✅ Pass |
+| تصمیم‌های باز با مالک و تأثیر تأخیر | ✅ Pass |
+| PROGRESS وضعیت فاز ۱ منعکس شده | ✅ Pass |
+| گزارش برای بررسی مالک آماده | ✅ Pass |
+| کد محصول جدید اضافه نشده | ✅ Pass |
+
+**نتیجه کلی:** ✅ **Pass** — فاز ۱ برای تأیید مالک آماده است.
+
+---
+
+## توصیه صریح برای شروع فاز ۲ / ۳ / ۴
+
+**فاز ۲ (هویت/امنیت/پروفایل)، فاز ۳ (بانک محتوا)، و فاز ۴ (زیرساخت Multi-Agent) می‌توانند بلافاصله و موازی آغاز شوند.**
+
+شرایط کافی:
+- D-12 و ADR-0009 قطعی هستند ✅
+- پیش‌فرض‌های محافظه‌کارانه برای D-01/02/04/05 در Product Contract مستند شده‌اند
+- معماری Modular Monolith (FastAPI + Next.js + PostgreSQL) ثابت است
+
+**ترتیب پیشنهادی:** فاز ۲ و ۳ موازی (پایه‌های داده و محتوا)، سپس فاز ۴ (Orchestrator + عوامل) — با Supervisor و Evaluation در فاز ۸.
+
+---
+
+## ریسک‌ها و وابستگی‌ها
+
+| ریسک | احتمال | تأثیر | مهار |
+|------|-------|------|------|
+| تأخیر تصمیم حقوقی (D-02) | متوسط | مسدود Publish محتوا | پیش‌فرض `no_source`/`unknown`؛ محتوای داخلی تست |
+| تأخیر زیرساخت (D-05) | کم | تأخیر Deploy فاز ۴+ | معماری قابل انتقال؛ توسعه لوکال ادامه دارد |
+| بودجه مدل نامشخص | متوسط | هزینه‌ها پیش‌بینی‌ناپذیر | سقف Policy در Contract؛ عدد نهایی فاز ۴ |
+| پیچیدگی Multi-Agent | بالا | تاخیر در فاز ۴/۵ | ارزیابی اول (فاز ۸)؛ Spike فنی محدود |
+
+---
+
+## تأیید مالک
+
+> **فاز ۱ برای بررسی مالک آماده است. فاز ۲ را تا تأیید صریح مالک آغاز نکنید.**
+
+---
+
+*تولید شده طبق مستر پرامپت فاز ۱ — ۲۰۲۶-۱۱-۰۳*
