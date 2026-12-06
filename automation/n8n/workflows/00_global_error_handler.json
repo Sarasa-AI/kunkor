@@ -1,0 +1,159 @@
+{
+  "name": "00_global_error_handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-node-1",
+      "name": "OnError",
+      "type": "n8n-nodes-base.onError",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "error_type",
+              "value": "={{$json.errorType || 'unknown'}}"
+            },
+            {
+              "name": "error_message",
+              "value": "={{String($json.errorMessage || '').substring(0, 500)}}"
+            },
+            {
+              "name": "workflow_name",
+              "value": "={{$workflow.name}}"
+            },
+            {
+              "name": "trigger_node",
+              "value": "={{$json?.node?.name || 'unknown'}}"
+            },
+            {
+              "name": "timestamp",
+              "value": "={{$today()}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "error-collect-1",
+      "name": "CollectErrorInfo",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.N8N_INTERNAL_KUNKOR_API_URL || 'http://api:8000'}}/api/v1/admin/audit-logs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Kunkor-Source",
+              "value": "n8n-error-handler"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "action",
+              "value": "n8n.execution_error"
+            },
+            {
+              "name": "resource_type",
+              "value": "workflow"
+            },
+            {
+              "name": "metadata",
+              "value": "={{JSON.stringify($json)}}"
+            }
+          ]
+        },
+        "specifyBody": "json"
+      },
+      "id": "log-error-1",
+      "name": "LogErrorToKunkor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "mode": "chooseOnExercise",
+        "conditions": {
+          "choices": [
+            {
+              "channel": {
+                "selector": "value",
+                "value": "error_channel"
+              }
+            }
+          ]
+        }
+      },
+      "id": "error-route-1",
+      "name": "RouteError",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [850, 300]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "OnError": {
+      "main": [
+        [
+          {
+            "node": "CollectErrorInfo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CollectErrorInfo": {
+      "main": [
+        [
+          {
+            "node": "LogErrorToKunkor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LogErrorToKunkor": {
+      "main": [
+        [
+          {
+            "node": "RouteError",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "kunkor-n8n-staging"
+  },
+  "id": "wf-00-global-error-handler",
+  "tags": []
+}

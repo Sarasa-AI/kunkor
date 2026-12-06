@@ -1,0 +1,248 @@
+{
+  "name": "02_ai_gateway_adapter_mock",
+  "nodes": [
+    {
+      "parameters": {
+        "fieldToSplit": "body",
+        "options": {}
+      },
+      "id": "input-1",
+      "name": "SplitInput",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.AI_GATEWAY_URL || 'http://ai-gateway-mock:8080/v1'}}/chat/completions",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "={{$json.model || 'mock-fast'}}"
+            },
+            {
+              "name": "messages",
+              "value": "={{$json.messages || [{\"role\": \"user\", \"content\": $json.prompt || 'test'}]}}"
+            },
+            {
+              "name": "max_tokens",
+              "value": "={{$json.max_tokens || 256}}"
+            },
+            {
+              "name": "temperature",
+              "value": "={{$json.temperature || 0.7}}"
+            }
+          ]
+        },
+        "specifyBody": "json",
+        "options": {
+          "timeout": 15000,
+          "retryOn": "5xx"
+        }
+      },
+      "id": "ai-call-1",
+      "name": "CallAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "error-check",
+              "leftValue": "={{$json?.error}}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-error-1",
+      "name": "CheckError",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "mode": "replace",
+        "languageMode": "full",
+        "jsCode": "// Return parsed AI response\nconst data = $json;\nconst choice = data.choices?.[0]?.message?.content;\nreturn {\n  success: true,\n  model: data.model,\n  content: choice || '',\n  raw: data\n};"
+      },
+      "id": "success-1",
+      "name": "ParseSuccess",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "rate-limit",
+              "leftValue": "={{$json?.error?.type}}",
+              "rightValue": "rate_limit",
+              "operator": {
+                "type": "string",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-rate-1",
+      "name": "CheckRateLimit",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "delayType": "fixed",
+        "mode": "custom",
+        "seconds": 5
+      },
+      "id": "retry-wait-1",
+      "name": "RetryWait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "mode": "replace",
+        "languageMode": "full",
+        "jsCode": "// Return error with metadata\nreturn {\n  success: false,\n  error: {\n    type: $json.error.type,\n    message: $json.error.message,\n    retryable: $json.error.type === 'rate_limit' || $json.error.type === 'timeout'\n  }\n};"
+      },
+      "id": "fail-1",
+      "name": "FailResponse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 200]
+    },
+    {
+      "parameters": {
+        "mode": "replace",
+        "languageMode": "full",
+        "jsCode": "// Retry call after waiting\nreturn { retry: true };"
+      },
+      "id": "retry-1",
+      "name": "RetryCall",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 400]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "SplitInput": {
+      "main": [
+        [
+          {
+            "node": "CallAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CallAI": {
+      "main": [
+        [
+          {
+            "node": "CheckError",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CheckError": {
+      "main": [
+        [
+          {
+            "node": "CheckRateLimit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "FailResponse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CheckRateLimit": {
+      "main": [
+        [
+          {
+            "node": "RetryWait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ParseSuccess",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RetryWait": {
+      "main": [
+        [
+          {
+            "node": "RetryCall",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RetryCall": {
+      "main": [
+        [
+          {
+            "node": "CallAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000003",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "kunkor-n8n-staging"
+  },
+  "id": "wf-02-ai-gateway-adapter-mock",
+  "tags": []
+}

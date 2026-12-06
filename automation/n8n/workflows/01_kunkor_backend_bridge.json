@@ -1,0 +1,207 @@
+{
+  "name": "01_kunkor_backend_bridge",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kunkor-bridge",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-1",
+      "name": "KunkorWebhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "kunkor-bridge-staging"
+    },
+    {
+      "parameters": {
+        "fieldToSplit": "body",
+        "options": {}
+      },
+      "id": "split-1",
+      "name": "SplitPayload",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "specifyPreset": "definedFields",
+        "fieldsToEdit": "action",
+        "action": {
+          "value": "={{$json.action || 'health'}}"
+        },
+        "idempotency_key": {
+          "value": "={{$json.idempotency_key || $json.idempotencyKey || 'auto-' + $now.toISO()}}"
+        }
+      },
+      "id": "validate-1",
+      "name": "ValidateSchema",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.N8N_INTERNAL_KUNKOR_API_URL || 'http://api:8000'}}/healthz",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Kunkor-Idempotency-Key",
+              "value": "={{$json.idempotency_key}}"
+            },
+            {
+              "name": "X-Kunkor-Source",
+              "value": "n8n-bridge"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "healthcheck-1",
+      "name": "HealthCheck",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "health-ok",
+              "leftValue": "={{$json.status}}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-1",
+      "name": "CheckHealth",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "mode": "replace",
+        "languageMode": "full",
+        "jsCode": "// Return success\nreturn { success: true, message: 'Kunkor backend healthy', status: $json.status };"
+      },
+      "id": "success-1",
+      "name": "SuccessResponse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 200]
+    },
+    {
+      "parameters": {
+        "mode": "replace",
+        "languageMode": "full",
+        "jsCode": "// Return error\nreturn { success: false, message: 'Kunkor backend unhealthy', status: 'error' };"
+      },
+      "id": "fail-1",
+      "name": "ErrorResponse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 400]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "KunkorWebhook": {
+      "main": [
+        [
+          {
+            "node": "SplitPayload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SplitPayload": {
+      "main": [
+        [
+          {
+            "node": "ValidateSchema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ValidateSchema": {
+      "main": [
+        [
+          {
+            "node": "HealthCheck",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HealthCheck": {
+      "main": [
+        [
+          {
+            "node": "CheckHealth",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CheckHealth": {
+      "main": [
+        [
+          {
+            "node": "SuccessResponse",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ErrorResponse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000002",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "kunkor-n8n-staging"
+  },
+  "id": "wf-01-kunkor-backend-bridge",
+  "tags": []
+}
