@@ -35,12 +35,15 @@ jobs:
           set -euo pipefail
           if ! sudo apt-get install -y --no-install-recommends postgresql-client-16; then
             echo "postgresql-client-16 unavailable in default sources; adding PGDG."
-            sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg
+            # gpg --dearmor needs a controlling terminal, which a runner step lacks,
+            # so install the armored key and point signed-by at the .asc file directly.
+            sudo apt-get install -y --no-install-recommends ca-certificates curl
             sudo install -d /usr/share/postgresql-common/pgdg
+            key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
             curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-              | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+              | sudo tee "$key" >/dev/null
             . /etc/os-release
-            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
               | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends postgresql-client-16

@@ -1,0 +1,55 @@
+{
+  "task": "TASK-R01",
+  "date": "2026-12-12",
+  "branch": "fix/test-env-isolation",
+  "pull_request": "https://github.com/Sarasa-AI/kunkor/pull/1",
+  "current_status": "BLOCKED - remote CI failed on the provisioning step introduced by this branch",
+  "attempts": [
+    {
+      "attempt": 1,
+      "commit": "d511ad60a7043f8fbd9214c809400c4d7b473897",
+      "run_id": 48987650150,
+      "run_url": "https://github.com/Sarasa-AI/kunkor/actions/runs/48987650150",
+      "conclusion": "failure",
+      "jobs": {
+        "Secret & Dependency Scan": "success",
+        "Web (Lint, Typecheck)": "success",
+        "API (Lint, Typecheck, Test, Authz)": "failure at step 'Provision PostgreSQL 16 client tools'"
+      },
+      "root_cause": [
+        "The runner image is ubuntu-26.04 (codename resolute), not ubuntu-24.04 as assumed from local testing. The image ships PostgreSQL 18.7, and its Ubuntu archive provides only postgresql-client-18, so 'apt-get install postgresql-client-16' fails with 'E: Unable to locate package postgresql-client-16' and the PGDG fallback is mandatory.",
+        "In the fallback, 'curl ... | sudo gpg --dearmor -o ...' failed with \"gpg: cannot open '/dev/tty': No such device or address\" and \"curl: (23) Failure writing output to destination\", so the step exited 2.",
+        "No pre-existing gate was reached or altered; Ruff, Mypy, migrations, tests, authz and the web/secret jobs were untouched by this failure."
+      ],
+      "evidence_lines": [
+        "E: Unable to locate package postgresql-client-16",
+        "gpg: cannot open '/dev/tty': No such device or address",
+        "curl: (23) Failure writing output to destination, passed 4812 returned 0",
+        "##[error]Process completed with exit code 2."
+      ],
+      "image_proof": "Image: ubuntu-26.04 (runner-images release ubuntu26/20261129.15)"
+    }
+  ],
+  "fix_in_progress": {
+    "change": "Install the armored PGDG key with 'curl | sudo tee' into apt.postgresql.org.asc and reference it via signed-by, instead of piping through 'gpg --dearmor', which requires a controlling terminal.",
+    "verified_on_ubuntu_2604": {
+      "packages": "postgresql-client-16 16.16-1.pgdg26.04+1 installed from resolute-pgdg",
+      "binaries": "/usr/lib/postgresql/16/bin/pg_dump and pg_restore both report 16.16",
+      "repo_line": "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt resolute-pgdg main",
+      "status": "VERIFIED in a local ubuntu:26.04 container with a passwordless-sudo runner user and setsid/no-TTY"
+    },
+    "pgdg_suite_availability": {
+      "resolute-pgdg": "HTTP 200, contains postgresql-client-16",
+      "noble-pgdg": "HTTP 200, contains postgresql-client-16",
+      "plucky-pgdg": "HTTP 404",
+      "questing-pgdg": "HTTP 404"
+    }
+  },
+  "guardrails_respected": [
+    "No CI check, security scan or test assertion was loosened, disabled or skipped.",
+    "No direct push to main; branch + PR only as authorized.",
+    "No live 9router generation calls; no live Telegram sendMessage.",
+    "Main worktree /Users/sarasa/kunkor untouched at 192f2a4.",
+    "No secrets or .env files committed; gitleaks clean across reachable history."
+  ]
+}
