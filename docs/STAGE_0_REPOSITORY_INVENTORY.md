@@ -1,6 +1,29 @@
 # Stage 0 Repository Inventory
 
-**VERIFIED** checkout `/Users/sarasa/kunkor`, branch `main`, HEAD `84acb5fe1abde4210ac15b3024dd2da6c34ec83b`. Initial `git status --short --branch` showed `## main...origin/main` with a dirty worktree. The inventory covers code on disk. The R01 report records the initial porcelain counts.
+## Checkpoint 2026-12-12 (current)
+
+**VERIFIED** checkout `<repo-root>`, branch `feat/n8n-infra`, HEAD `192f2a469e6766a175485ac10579a536296cb6b9`. `origin/main` is `0ecbeebeaf1da60a52ecab682c9ba645c1642378`; local HEAD is one commit ahead and was not pushed. Initial `--porcelain=v1 -uall`: 0 staged, 7 modified, 1 deleted, 430 untracked (including the historical `docs/evidence/` tree). Uncommitted runtime scope is limited to `services/api/app/modules/consultation/router.py` and two test files, recorded with SHA-256 hashes in [the checkpoint evidence](evidence/checkpoint-20261212/gates.json). This is a **status inventory**, not a release or phase sign-off.
+
+### Implemented code (runtime)
+
+- **VERIFIED** FastAPI entry point and routers: `services/api/app/main.py` mounts consultation, catalog, owner catalog, student identity, and operations routes. `make authz-matrix` evaluated **47 routes**; five public read-only paths are declared in `services/api/app/core/authz.py`.
+- **VERIFIED** Persistence uses `psycopg` and parameterized SQL, not an ORM. Core paths: `services/api/app/core/db.py`, and `repository.py` modules under `modules/consultation`, `modules/content`, `modules/identity`, and `modules/operations`.
+- **VERIFIED** **11** paired SQL migrations under `services/api/migrations/` (0001–0011), executed by `services/api/scripts/migrate.py`. `make migrate-check` applied 11, rolled back 11, and re-applied 11 on a disposable PostgreSQL 14.23 database.
+- **VERIFIED** Outbox worker and Telegram adapter: `services/api/app/workers/outbox_worker.py` (claim via `FOR UPDATE SKIP LOCKED`), `services/api/app/workers/telegram.py`, and `services/api/tests/test_outbox_worker.py` (13 cases, including concurrent claim and lock-conflict deferral).
+- **VERIFIED** Authorization and isolation code: signed Telegram identity (`modules/identity/auth.py`, `modules/consultation/auth.py`), admin scope (`modules/operations/auth.py`), and database ownership constraints in migration 0009.
+- **VERIFIED** API typing and tests: Ruff passes; Mypy passes on **45** source files. The clean-copy suite excluding the PG16 backup drill returned **387 passed** (the focused flow subset returned **139 passed**).
+- **VERIFIED** Next.js App Router surfaces: home page, owner content page, health proxy, and owner API proxy under `apps/web/src/app/`. ESLint and TypeScript pass under local Node 24.15.0.
+
+### Documentation only (not runtime evidence)
+
+- `Kunkor_Company_Master_Blueprint_FA.md`, `IDEA.md`, and `"CLAUDE .md"` are untracked reference material. They are not accepted decisions and do not authorize scope.
+- `docs/PHASE_1_*`, `docs/PHASE_2_*`, `docs/PHASE_4..8_*`, `docs/PROGRESS.md`, `docs/status/`, `docs/roadmap/`, `docs/history/`, and `docs/evidence/` are records or proposals. They do not prove a runtime control by themselves; the code paths and test results above do.
+- `docs/STAGE_0_AUDIT_REPORT.md` is the audit record. `docs/STAGE_EXECUTION_REPORT.md` records per-stage local gates. `HUMAN_ACTION_REQUIRED.md` remains the release-action list.
+- The historical `docs/spec.md` and old task files describe earlier phases and are superseded where they conflict with D-12, D-13, ADR-0009, or `docs/PRODUCT_CONTRACT_MVP.md`.
+
+## Historical baseline 2026-11-19 (preserved)
+
+**VERIFIED** checkout `<repo-root>`, branch `main`, HEAD `84acb5fe1abde4210ac15b3024dd2da6c34ec83b`. Initial `git status --short --branch` showed `## main...origin/main` with a dirty worktree. The inventory covers code on disk. The R01 report records the initial porcelain counts.
 
 ## 1. FastAPI routes
 

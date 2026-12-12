@@ -1,11 +1,11 @@
 # Human Action Required
 
-The owner approved local Stage 0 verification on 2026-11-19 and explicitly deferred the following release checks. Each remains open. Astra evaluates local stages on verified code, security, schema, and test failures. These deferrals alone do not block a local stage.
+The owner approved local Stage 0 verification on 2026-11-19 and explicitly deferred the following release checks. Statuses below reflect the latest evidence; items marked FAILED, PARTIAL, or UNTESTED remain open. Astra evaluates local stages on verified code, security, schema, and test failures. These deferrals alone do not block a local stage.
 
-- **R01 remote GitHub Actions** — PENDING. Owner selects and pushes the local commits, then records the workflow run URL and result.
-- **Gitleaks Git history scan** — UNTESTED. Run with redacted output on the release candidate and reachable history.
+- **R01 remote GitHub Actions** — **RESOLVED**. The former failure was `tests/test_backup_restore.py` raising `RuntimeError: Neither compatible host pg_dump nor docker pg_dump succeeded`, because the workflow provisioned no PostgreSQL 16 client. `ci.yml` now installs `postgresql-client-16`, asserts major version 16 before pytest, and exports `/usr/lib/postgresql/16/bin`. Verified green on `main`: run `48991054888` at `2f88dee` and run `48994075587` at `09720fb`, all jobs passing. Remaining owner action: none for R01.
+- **Gitleaks Git history scan** — PARTIAL. Local `gitleaks git --all` scanned 33 commits with no detections; this is not the owner-selected release-candidate scan. Run it again with redacted output on the release candidate and reachable history.
 - **Trivy dependency and image scan** — UNTESTED. Run against the release candidate and built images, then triage findings.
-- **Node 20 CI parity** — UNTESTED. Re-run the frontend CI steps using the workflow's Node 20 runtime. Local evidence used Node 22.
+- **Node 20 CI parity** — VERIFIED for the web job at `0ecbeeb` (run `46706112730`); local web checks used Node 24.15.0.
 
 ## Live integrations and decisions
 
