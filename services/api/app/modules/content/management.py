@@ -1,14 +1,14 @@
 """Owner-managed drafts and lifecycle operations for the existing catalog tables."""
 
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import psycopg
 from psycopg import sql
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
-from app.modules.content.models import ProvenanceSource
+from app.modules.content.models import ContentLicense, ProvenanceSource
 
 # The current authentication system has a shared owner credential, not personal admin
 # identities. Record this role accurately; never accept a reviewer name from request data.
@@ -26,7 +26,45 @@ class ContentFields(BaseModel):
     license_id: str | None = Field(None, max_length=200)
     rights_statement: str | None = None
     license_active: bool | None = None
+    license_ref: UUID | None = None
     notes: str | None = None
+
+
+LicenseName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+LicenseSource = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
+LicenseTerms = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+]
+
+
+class LicenseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: LicenseName
+    rights_statement: LicenseTerms
+    source_reference: LicenseSource
+    can_process: StrictBool = False
+    can_display: StrictBool = False
+    is_active: StrictBool = False
+
+
+class LicensePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: LicenseName | None = None
+    rights_statement: LicenseTerms | None = None
+    source_reference: LicenseSource | None = None
+    can_process: StrictBool | None = None
+    can_display: StrictBool | None = None
+    is_active: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def reject_null_fields(self) -> "LicensePatch":
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("License fields cannot be null")
+        return self
 
 
 class BookFields(ContentFields):
@@ -91,6 +129,48 @@ class OwnerContentRepository:
     """Mutations preserve history and invalidate review of modified metadata."""
 
     @staticmethod
+    def list_licenses(conn: psycopg.Connection[Any]) -> list[ContentLicense]:
+        rows = conn.execute("SELECT * FROM content_licenses ORDER BY created_at, id").fetchall()
+        return [ContentLicense(**row) for row in rows]
+
+    @staticmethod
+    def get_license(conn: psycopg.Connection[Any], license_id: UUID) -> ContentLicense:
+        row = conn.execute("SELECT * FROM content_licenses WHERE id = %s", (license_id,)).fetchone()
+        if row is None:
+            raise ContentNotFound("Content license not found")
+        return ContentLicense(**row)
+
+    def create_license(
+        self, conn: psycopg.Connection[Any], fields: LicenseCreate
+    ) -> ContentLicense:
+        with conn.transaction():
+            self._set_actor(conn)
+            values = fields.model_dump() | {"created_by": OWNER_ACTOR, "updated_by": OWNER_ACTOR}
+            return self.get_license(conn, self._insert(conn, "content_licenses", values))
+
+    def edit_license(
+        self, conn: psycopg.Connection[Any], license_id: UUID, fields: LicensePatch
+    ) -> ContentLicense:
+        with conn.transaction():
+            self._set_actor(conn)
+            record = self.get_license(conn, license_id)
+            values = fields.model_dump(exclude_unset=True)
+            if not values:
+                return record
+            self._update(conn, "content_licenses", license_id, values | {"updated_by": OWNER_ACTOR})
+            return self.get_license(conn, license_id)
+
+    def delete_license(self, conn: psycopg.Connection[Any], license_id: UUID) -> None:
+        try:
+            with conn.transaction():
+                self._set_actor(conn)
+                result = conn.execute("DELETE FROM content_licenses WHERE id = %s", (license_id,))
+                if result.rowcount == 0:
+                    raise ContentNotFound("Content license not found")
+        except psycopg.errors.ForeignKeyViolation:
+            raise ContentConflict("Referenced licenses may only be deactivated") from None
+
+    @staticmethod
     def _book_response(row: dict[str, Any]) -> dict[str, Any]:
         result = dict(row)
         result["grades"] = [grade for grade in (10, 11, 12) if row[f"grade_{grade}"]]
@@ -124,7 +204,11 @@ class OwnerContentRepository:
     def get_unit(
         self, conn: psycopg.Connection[Any], unit_id: UUID, *, lock: bool = False
     ) -> dict[str, Any]:
-        row = conn.execute("SELECT * FROM v_content_units WHERE id = %s", (unit_id,)).fetchone()
+        query = (
+            "SELECT u.*, refs.license_ref FROM v_content_units u "
+            "JOIN v_content_unit_license_refs refs USING (id, kind) WHERE u.id = %s"
+        )
+        row = conn.execute(query, (unit_id,)).fetchone()
         if not row:
             raise ContentNotFound("Content unit not found")
         if lock:
@@ -134,7 +218,7 @@ class OwnerContentRepository:
                 ),
                 (unit_id,),
             )
-            row = conn.execute("SELECT * FROM v_content_units WHERE id = %s", (unit_id,)).fetchone()
+            row = conn.execute(query, (unit_id,)).fetchone()
             assert row is not None
         return self._unit_response(row)
 
@@ -143,7 +227,9 @@ class OwnerContentRepository:
         return [
             self._unit_response(row)
             for row in conn.execute(
-                "SELECT * FROM v_content_units WHERE book_id = %s ORDER BY created_at, id",
+                "SELECT u.*, refs.license_ref FROM v_content_units u "
+                "JOIN v_content_unit_license_refs refs USING (id, kind) "
+                "WHERE u.book_id = %s ORDER BY u.created_at, u.id",
                 (book_id,),
             ).fetchall()
         ]
@@ -321,7 +407,12 @@ class OwnerContentRepository:
                 )
             elif action == "publish":
                 self._approval_gate(record)
-                if state != "approved" or not record["approved_at"] or not record["approved_by"]:
+                if (
+                    state != "approved"
+                    or not record["approved_at"]
+                    or not record["approved_by"]
+                    or record["provenance_verification_status"] != "verified"
+                ):
                     raise ContentConflict("Explicit owner approval is required before publication")
                 if not record["license_active"]:
                     raise ContentConflict(
@@ -353,7 +444,11 @@ class OwnerContentRepository:
 
     @staticmethod
     def audit(conn: psycopg.Connection[Any], item_id: UUID) -> list[dict[str, Any]]:
+        # Audit views expose metadata only, including snapshots made before rights revocation.
         return conn.execute(
-            "SELECT * FROM content_audit_events WHERE entity_id = %s ORDER BY occurred_at, id",
+            "SELECT id, entity_id, entity_type, actor_identity, action, occurred_at, "
+            "before_record - 'content_summary' AS before_record, "
+            "after_record - 'content_summary' AS after_record "
+            "FROM content_audit_events WHERE entity_id = %s ORDER BY occurred_at, id",
             (item_id,),
         ).fetchall()
