@@ -1,0 +1,58 @@
+{
+  "task": "TASK-R01-FIX",
+  "date": "2026-12-12",
+  "branch": "fix/test-env-isolation",
+  "base_commit": "192f2a469e6766a175485ac10579a536296cb6b9",
+  "pushed": false,
+  "blocker_addressed": {
+    "symptom": "Remote job 'API (Lint, Typecheck, Test, Authz)' failed at 'Run API Tests (including migration round-trip)' with RuntimeError: Neither compatible host pg_dump nor docker pg_dump succeeded.",
+    "root_cause": "scripts/execute_backup_restore_drill.py::is_pg16_binary accepts only a binary whose --version contains ' 16.'. The ubuntu-latest runner ships an older postgresql-client and the workflow set no DOCKER_PG_CONTAINER, so both resolution paths were exhausted.",
+    "not_the_drill": "The drill passes unchanged against PostgreSQL 16 when a 16.x client is on PATH: 1 passed in 0.94s."
+  },
+  "change": {
+    "file": ".github/workflows/ci.yml",
+    "job": "api-checks only",
+    "shape": "single pure insertion of 25 lines after 'actions/checkout@v4'; 0 removed, 0 modified",
+    "steps_added": [
+      "Provision PostgreSQL 16 client tools",
+      "Verify PostgreSQL 16 client tools"
+    ],
+    "ordering": "both steps run before 'Set up Python' and therefore before make test / make migrate-check",
+    "path_handling": "echo /usr/lib/postgresql/16/bin >> $GITHUB_PATH so subsequent steps resolve PG16 binaries ahead of older ones",
+    "fallback": "if postgresql-client-16 is absent from default sources, install ca-certificates/curl/gnupg, add the PGDG apt repo keyed by VERSION_CODENAME from /etc/os-release, then install postgresql-client-16",
+    "assertion": "pg_dump --version and pg_restore --version must each match ' 16\\.' or the job fails before tests"
+  },
+  "byte_exactness": {
+    "before_sha256": "0fa5cbb14374900911bc3d798b676da2426232774e9d14261ab4bcdc71729b30",
+    "after_sha256": "31201e8c22c862c1e155b75cb167ea6f96082ef1d098e1e032741a4b07aae943",
+    "star_artifacts": 0,
+    "ci_password_literal_intact": true,
+    "conflict_markers": "none",
+    "trailing_whitespace": "none",
+    "git_diff_check": "clean",
+    "difflib_opcodes": "equal[0:31], insert[31:31 -> 31:56] (25 lines), equal[31:117 -> 56:142]"
+  },
+  "validation": {
+    "yaml_parse": { "result": "yaml.safe_load OK; jobs = api-checks, web-checks, secret-scan", "status": "VERIFIED" },
+    "workflow_lint": { "validator": "PyYAML 6.0.3 structural assertions + bash -n; actionlint/yamllint not installed on this host", "status": "PARTIAL - no actionlint" },
+    "gates_preserved": { "result": "all 6 pre-existing gate steps present; provisioning precedes tests; web-checks and secret-scan byte-identical", "status": "VERIFIED" },
+    "shell_syntax": { "result": "bash -n on both extracted run blocks: OK", "status": "VERIFIED" },
+    "provision_real_ubuntu_2404": { "result": "postgresql-client-16 16.16-0ubuntu0.24.04.1 installed via default sources; PROVISION_EXIT=0; GITHUB_PATH=/usr/lib/postgresql/16/bin", "status": "VERIFIED" },
+    "verify_step_positive": { "result": "pg_dump/pg_restore 16.16 resolved from GITHUB_PATH; VERIFY_EXIT=0", "status": "VERIFIED" },
+    "verify_step_negative": { "result": "PG15.8 stub on PATH -> VERIFY_EXIT=1 as intended", "status": "VERIFIED" },
+    "pgdg_fallback_branch": { "result": "forced-failure simulation on ubuntu:24.04 with passwordless-sudo runner user: FALLBACK_EXIT=0, installed postgresql-client-16 16.16-1.pgdg24.04+1, key at /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg, repo 'deb [signed-by=...] https://apt.postgresql.org/pub/repos/apt noble-pgdg main'", "status": "VERIFIED" },
+    "pytest_full_suite": { "result": "386 passed, 2 warnings in 14.15s", "exit_code": 0, "status": "VERIFIED" },
+    "pytest_backup_drill_pg16": { "result": "1 passed in 0.94s against postgres:16-alpine with client 16.15", "status": "VERIFIED" },
+    "ruff": { "result": "All checks passed!", "status": "VERIFIED" },
+    "mypy": { "result": "no issues found in 45 source files", "status": "VERIFIED" },
+    "migrate_check": { "result": "11 applied / 11 rolled back / 11 re-applied", "status": "VERIFIED" },
+    "authz_matrix": { "result": "47 routes, 100% authorized", "status": "VERIFIED" },
+    "import_check": { "result": "0 violations", "status": "VERIFIED" },
+    "gitleaks_dir": { "result": "no leaks found", "exit_code": 0, "status": "VERIFIED" }
+  },
+  "still_open": [
+    "No push performed. TASK-R01 remains BLOCKED until an authorized push produces a green remote run.",
+    "actionlint was not available locally; CI itself will be the final validator.",
+    "Node 20 web job and secret-scan job were not re-run locally (unchanged by this diff)."
+  ]
+}
