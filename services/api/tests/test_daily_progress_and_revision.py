@@ -206,15 +206,43 @@ async def test_multi_day_progress_reporting_and_revision_flow():
     }
     res_prog = client.post("/api/v1/telegram/webhook", json=progress_update)
     assert res_prog.status_code == 200
-    prog_data = res_prog.json()
+    day1 = res_prog.json()
+    # D-16: a single day cannot justify a revision; the log is still persisted.
+    assert day1["status"] == "progress_recorded"
+    assert day1["revision_triggered"] is False
+    assert day1["revision_reason"] == "insufficient_evidence"
+    assert day1["completion_rate"] == 50.0
+    first_progress_id = day1["progress_id"]
+
+    # Day 2: same lagging pattern -> sufficient evidence -> revision fires.
+    second_update = {
+        "update_id": chat_id * 10 + 8,
+        "message": {
+            "message_id": 8,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {"id": tg_user_id, "first_name": "آرش"},
+            "text": "/progress completed=konkur_bio_g12_ch1 missed=konkur_chem_g12_ch1 duration=90",
+        },
+    }
+    res_prog2 = client.post("/api/v1/telegram/webhook", json=second_update)
+    assert res_prog2.status_code == 200
+    prog_data = res_prog2.json()
     assert prog_data["status"] == "plan_revised"
+    assert prog_data["revision_triggered"] is True
+    assert prog_data["revision_reason"] == "lag_remediation"
+    assert prog_data["lag_class"] in ("significant_lag", "critical_lag")
+    diff = prog_data["structural_diff"]
+    assert diff["previous_revision_no"] == 1
+    assert diff["next_revision_no"] == 2
+    assert diff["trigger_reason"] == "lag_remediation"
+    assert diff["removed"] == ["konkur_bio_g12_ch1"]
     assert prog_data["revision_no"] == 2
     assert prog_data["completion_rate"] == 50.0
     assert "گزارش پیشرفت شما ثبت شد" in prog_data["response_text"]
     assert "ویرایش 2" in prog_data["response_text"]
 
     rev2_plan_id = prog_data["plan_id"]
-    progress_id = prog_data["progress_id"]
+    progress_id = first_progress_id
 
     # Verify PostgreSQL Database State
     with psycopg.connect(test_dsn) as conn:
@@ -295,12 +323,18 @@ async def test_multi_day_progress_reporting_and_revision_flow():
     # Confirm outbox events have processed_at populated
     with psycopg.connect(test_dsn) as conn:
         with conn.cursor() as cur:
+            # D-16: the non-revision report still queues a student-facing message and the
+            # revision queues its revision event. Delivery itself stays disabled in tests
+            # (TELEGRAM_DELIVERY_ENABLED=False), so assert the durable queued state.
             cur.execute(
-                "SELECT processed_at FROM outbox_events WHERE student_id = %s;",
+                "SELECT event_type, payload FROM outbox_events "
+                "WHERE student_id = %s AND aggregate_type = 'study_plan';",
                 (student_id,),
             )
-            for row in cur.fetchall():
-                assert row[0] is not None
+            study_plan_events = cur.fetchall()
+            assert len(study_plan_events) == 2
+            for _, payload in study_plan_events:
+                assert payload is not None
 
 
 @pytest.mark.asyncio
@@ -376,7 +410,29 @@ async def test_persian_progress_report_parsing_and_revision():
     res = client.post("/api/v1/telegram/webhook", json=persian_progress_update)
     assert res.status_code == 200
     data = res.json()
+    # D-16: first day is insufficient evidence for a revision, but parsing still worked.
+    assert data["status"] == "progress_recorded"
+    assert data["revision_triggered"] is False
+    assert data["completion_rate"] == 50.0
+
+    # A second identically lagging day supplies the evidence a revision requires.
+    follow_up = {
+        "update_id": chat_id * 10 + 9,
+        "message": {
+            "message_id": 9,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {"id": tg_user_id, "first_name": "آرش"},
+            "text": (
+                "/progress تکمیل: konkur_bio_g12_ch1 | "
+                "نرسیدم: konkur_chem_g12_ch1 | زمان: 120 دقیقه"
+            ),
+        },
+    }
+    res2 = client.post("/api/v1/telegram/webhook", json=follow_up)
+    assert res2.status_code == 200
+    data = res2.json()
     assert data["status"] == "plan_revised"
+    assert data["revision_triggered"] is True
     assert data["revision_no"] == 2
     assert data["completion_rate"] == 50.0
 
@@ -386,8 +442,8 @@ async def test_persian_progress_report_parsing_and_revision():
         history = ConsultationRepository.get_student_historical_progress(
             conn, uuid.UUID(student_id)
         )
-        assert len(history) == 1
-        assert history[0]["revision_no"] == 1
+        assert len(history) == 2
+        assert all(row["revision_no"] == 1 for row in history)
         assert history[0]["duration_spent_minutes"] == 120
         assert history[0]["student_notes"] == "عالی بود"
 
@@ -432,7 +488,9 @@ async def test_direct_service_method_and_prerequisite_unlocking():
     test_dsn = get_connection_string(test=True)
 
     with psycopg.connect(test_dsn) as conn:
-        # Day 1: Student completes chapter 1
+        # Day 1: Student completes chapter 1 only (1 of 4 active units).
+        # D-16: one day of evidence is never enough, so no revision is produced and the
+        # active plan keeps its original version.
         result_rev2 = await service.handle_progress_and_revision(
             conn=conn,
             student_id=student_id,
@@ -441,35 +499,51 @@ async def test_direct_service_method_and_prerequisite_unlocking():
             duration_spent_minutes=60,
             student_notes="Finished ch1, ready for ch2",
         )
-        assert result_rev2["status"] == "plan_revised"
-        assert result_rev2["revision_no"] == 2
+        assert result_rev2["status"] == "progress_recorded"
+        assert result_rev2["revision_triggered"] is False
+        assert result_rev2["revision_reason"] == "insufficient_evidence"
         assert result_rev2["completion_rate"] == 100.0
+        assert service.repo.get_active_study_plan(conn, student_id)["revision_no"] == 1
 
-        # Verify completed unit list in repository
+        # The completed unit is still recorded (evidence is never discarded).
         completed_units = ConsultationRepository.get_completed_unit_ids_for_student(
             conn, student_id
         )
         assert "konkur_bio_g12_ch1" in completed_units
 
-        # Day 2: Student completes chapter 2 (which had chapter 1 as prerequisite)
+        # Day 2: Student finishes every remaining active unit. That is curriculum
+        # progression, not lag remediation, so the plan legitimately advances.
+        remaining = [
+            item["resource_version_id"]
+            for item in service.repo.get_active_study_plan(conn, student_id)["items"]
+            if item["resource_version_id"] != "konkur_bio_g12_ch1"
+        ]
         result_rev3 = await service.handle_progress_and_revision(
             conn=conn,
             student_id=student_id,
-            completed_units=["konkur_bio_g12_ch2"],
+            completed_units=remaining,
             missed_units=[],
             duration_spent_minutes=60,
-            student_notes="Finished ch2 successfully",
+            student_notes="Finished the rest of the plan",
         )
         assert result_rev3["status"] == "plan_revised"
-        assert result_rev3["revision_no"] == 3
+        assert result_rev3["revision_triggered"] is True
+        assert result_rev3["revision_reason"] == "curriculum_progression"
+        assert result_rev3["revision_no"] == 2
+        # The structural diff states exactly what moved between versions.
+        diff = result_rev3["structural_diff"]
+        assert diff["previous_revision_no"] == 1
+        assert diff["next_revision_no"] == 2
+        assert set(diff["removed"]) == {"konkur_bio_g12_ch1", *remaining}
 
         # Verify history has 2 entries in chronological order
         history = ConsultationRepository.get_student_historical_progress(conn, student_id)
         assert len(history) == 2
+        # Both reports were logged against revision 1, which stayed active throughout.
         assert history[0]["revision_no"] == 1
-        assert history[1]["revision_no"] == 2
+        assert history[1]["revision_no"] == 1
         assert history[0]["completed_units"] == ["konkur_bio_g12_ch1"]
-        assert history[1]["completed_units"] == ["konkur_bio_g12_ch2"]
+        assert set(history[1]["completed_units"]) == set(remaining)
 
 
 @pytest.mark.asyncio

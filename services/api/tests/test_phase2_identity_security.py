@@ -272,8 +272,11 @@ def test_cross_student_isolation_progress_submit(
         headers=student_a_headers,
     )
     assert res_a.status_code == 200
-    assert res_a.json()["status"] == "plan_revised"
-    assert res_a.json()["revision_no"] == 2
+    # D-16: one day is insufficient evidence, so A's own plan is not revised. The
+    # isolation assertion below is what this test exists to prove, and it holds either way.
+    assert res_a.json()["status"] == "progress_recorded"
+    assert res_a.json()["revision_triggered"] is False
+    assert res_a.json()["revision_reason"] == "insufficient_evidence"
 
     # Student B's plan should remain at revision 1
     plan_b = client.get("/api/v1/consultation/active-plan", headers=student_b_headers).json()[

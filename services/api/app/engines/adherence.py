@@ -187,11 +187,15 @@ def assess_adherence(
     )
 
     # --- Evidence sufficiency (DEC-MIN-EVIDENCE) ---------------------------------
+    # Sufficiency is measured in usable *reports*, not calendar dates. A student who
+    # submits twice on one day has given two independent observations; counting distinct
+    # dates instead would silently discard real evidence and is what this guard uses.
+    distinct_observations = max(len(observation_days), usable_rows)
     sufficient = True
     if not ordered:
         sufficient = False
         reasons.append("no_progress_logs")
-    if usable_rows < min_observation_days:
+    if usable_rows < min_observation_days or distinct_observations < min_observation_days:
         sufficient = False
         reasons.append("insufficient_observation_days")
     if coverage < MIN_REQUIRED_FIELD_COVERAGE:
@@ -251,6 +255,7 @@ def assess_adherence(
         ),
         "deviation_direction": direction,
         "observation_days": len(observation_days),
+        "distinct_observations": distinct_observations,
         "usable_rows": usable_rows,
         "total_rows": len(ordered),
         "field_coverage": str(coverage.quantize(Decimal("0.0001"))),
