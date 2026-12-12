@@ -1,0 +1,48 @@
+{
+  "task": "TASK-S0-03 / test-harness environment isolation",
+  "date": "2026-12-12",
+  "branch": "fix/test-env-isolation",
+  "base_commit": "192f2a469e6766a175485ac10579a536296cb6b9",
+  "commit": "f053379a0931ed6db4fa98e64581507336122a40",
+  "pushed": false,
+  "problem": {
+    "statement": "The pytest suite read a developer's untracked services/api/.env, so local results could diverge from CI, which has no .env file.",
+    "mechanism": "Settings model_config declared env_file='.env' with priority over field defaults, so CORS_ALLOWED_ORIGINS and DATABASE_URL came from the file rather than code.",
+    "observed_before": "2 failed, 385 passed inside services/api with a local .env (CORS origins on port 3002 vs 3000 expected by tests).",
+    "reproduced_deterministically": "2 failed with a synthetic 4-key .env containing CORS_ALLOWED_ORIGINS on port 3002 in an isolated worktree at base commit 192f2a4.",
+    "not_a_code_defect": "The same sources without .env returned 387 passed; the failure was configuration leakage only."
+  },
+  "fix": {
+    "app/core/config.py": "Settings.ENV_FILE is a ClassVar resolved once from KUNKOR_ENV_FILE (default '.env', empty => None). __init__ passes _env_file=ENV_FILE unless the caller supplied one, so explicit Settings(_env_file=...) calls and production guards are unchanged.",
+    "tests/conftest.py": "Sets KUNKOR_ENV_FILE='' before importing app.core.config, so collection and all tests resolve code defaults. The variable is exported, so subprocess pytest runs inherit the isolation.",
+    "tests/test_test_harness_isolation.py": "Three regressions: loaded singleton matches code defaults; production construction still denies all CORS origins; a child process inherits the pin."
+  },
+  "gates": {
+    "pytest_with_hostile_env": { "result": "386 passed, 2 warnings in 15.35s", "exit_code": 0, "status": "VERIFIED" },
+    "pytest_without_env_ci_parity": { "result": "386 passed, 2 warnings in 14.36s", "exit_code": 0, "status": "VERIFIED - identical to the hostile-env run" },
+    "pytest_composed_with_uncommitted_intake_slice": { "result": "390 passed, 2 warnings in 13.38s", "exit_code": 0, "status": "VERIFIED - 387 intake-slice baseline + 3 new harness tests, with hostile .env present" },
+    "new_regression_file": { "result": "3 passed in 0.22s", "status": "VERIFIED" },
+    "previously_failing_pair": { "result": "2 passed in 0.32s", "status": "VERIFIED after fix" },
+    "ruff": { "result": "All checks passed!", "exit_code": 0, "status": "VERIFIED" },
+    "mypy": { "result": "Success: no issues found in 45 source files", "exit_code": 0, "status": "VERIFIED" },
+    "migrate_check": { "result": "Applied 11, rolled back 11, re-applied 11; SUCCESS", "exit_code": 0, "status": "VERIFIED" },
+    "authz_matrix": { "result": "Evaluated 47 routes; 100% meet authorization criteria", "status": "VERIFIED (structural)" },
+    "import_boundaries": { "result": "0 violations", "status": "VERIFIED" },
+    "gitleaks_dir": { "result": "no leaks found", "exit_code": 0, "status": "VERIFIED for the worktree tree" },
+    "gitleaks_git_all": { "result": "34 commits scanned, no leaks found", "exit_code": 0, "status": "VERIFIED for reachable local refs after the commit" },
+    "env_file_tracked": { "result": ".env is ignored via .gitignore:47; 0 staged .env files", "status": "VERIFIED" }
+  },
+  "test_count_arithmetic": {
+    "base_192f2a4_excluding_backup_drill": 383,
+    "plus_new_harness_tests": 3,
+    "equals_worktree_total": 386,
+    "plus_uncommitted_intake_slice": 4,
+    "equals_main_worktree_total": 390,
+    "note": "The 4-test difference from the earlier 387 figure is the uncommitted Phase 5 intake slice (1 resumable-intake test and 3 missing-required-slot cases), not a lost test."
+  },
+  "not_done": [
+    "No git push (prohibited).",
+    "The CI workflow still does not provision pg_dump/pg_restore 16; that remains the only remote failure cause (TASK-R01).",
+    "PostgreSQL 16 execution of this suite was not repeated; PG16 was used only for the backup drill in the prior checkpoint."
+  ]
+}
