@@ -3,7 +3,7 @@
   "date": "2026-12-12",
   "branch": "fix/test-env-isolation",
   "pull_request": "https://github.com/Sarasa-AI/kunkor/pull/1",
-  "current_status": "BLOCKED - remote CI failed on the provisioning step introduced by this branch",
+  "current_status": "VERIFIED - remote CI green on 8655894; awaiting owner merge approval",
   "attempts": [
     {
       "attempt": 1,
@@ -28,6 +28,35 @@
         "##[error]Process completed with exit code 2."
       ],
       "image_proof": "Image: ubuntu-26.04 (runner-images release ubuntu26/20261129.15)"
+    },
+    {
+      "attempt": 2,
+      "commit": "86558941e221c40499b82a9529f43b36978f9b3d",
+      "run_id": 48989978915,
+      "run_url": "https://github.com/Sarasa-AI/kunkor/actions/runs/48989978915",
+      "conclusion": "success",
+      "date": "2026-12-12T15:12:28Z",
+      "runner_image": "ubuntu-26.04 (runner-images ubuntu26/20261129.15)",
+      "jobs": {
+        "API (Lint, Typecheck, Test, Authz)": "success",
+        "Web (Lint, Typecheck)": "success",
+        "Secret & Dependency Scan": "success"
+      },
+      "pg16_proof": [
+        "Get:1 https://apt.postgresql.org/pub/repos/apt resolute-pgdg/main amd64 postgresql-client-16 amd64 16.16-1.pgdg26.04+1 [1939 kB]",
+        "Setting up postgresql-client-16 (16.16-1.pgdg26.04+1) ...",
+        "pg_dump (PostgreSQL) 16.16 (Ubuntu 16.16-1.pgdg26.04+1)",
+        "pg_restore (PostgreSQL) 16.16 (Ubuntu 16.16-1.pgdg26.04+1)"
+      ],
+      "gate_results": {
+        "api_tests": "387 passed, 2 warnings in 23.48s (includes tests/test_backup_restore.py)",
+        "backup_drill": "passed inside the suite",
+        "ruff": "All checks passed!",
+        "mypy": "no issues found in 45 source files",
+        "authz_matrix": "Evaluated 47 routes; 100% meet authorization criteria",
+        "import_boundaries": "0 violations"
+      },
+      "note": "Remote collects 387 because CI runs the committed tree; the local worktree held an extra uncommitted Phase 5 intake slice (390)."
     }
   ],
   "fix_in_progress": {
@@ -43,7 +72,8 @@
       "noble-pgdg": "HTTP 200, contains postgresql-client-16",
       "plucky-pgdg": "HTTP 404",
       "questing-pgdg": "HTTP 404"
-    }
+    },
+    "status": "SHIPPED AND VERIFIED REMOTELY (attempt 2)"
   },
   "guardrails_respected": [
     "No CI check, security scan or test assertion was loosened, disabled or skipped.",

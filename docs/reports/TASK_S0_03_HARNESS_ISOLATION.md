@@ -58,7 +58,7 @@ Raw gates: [gates.json](evidence/task-s0-03-harness-isolation/gates.json).
 
 | Task | Status | Reason |
 | --- | --- | --- |
-| TASK-R01 remote CI | **BLOCKED** | Sole failure is the PG16 backup drill; the workflow lacks `postgresql-client-16`, and proving green requires a push. Drill passes locally against PG 16.15 (`1 passed`). |
+| TASK-R01 remote CI | **VERIFIED / DONE** | Remote run `48989978915` on `8655894` is fully green: `387 passed`, PG16 client `16.16-1.pgdg26.04+1` installed, all three jobs success. PR #1 open, not merged. See `docs/R01_CI_VERIFICATION_REPORT.md`. |
 | TASK-S0-01 inventory | **VERIFIED** | `docs/STAGE_0_REPOSITORY_INVENTORY.md` separates runtime code from documentation, with HEAD and hashes. |
 | TASK-S0-02 RBAC / isolation | **VERIFIED** | 47-route matrix, startup rejection of unguarded routes, 32 + 19 negative isolation tests. |
 | TASK-S0-03 secrets / migrations / worker | **VERIFIED** | Gitleaks 34 commits clean; 11 up/down/up; 13 worker tests. Harness determinism closed by `f053379`. |
