@@ -13,6 +13,7 @@ isolated, disposable loopback test databases:
 """
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -28,6 +29,8 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from scripts.migrate import apply_migrations
 from scripts.migrate_check import require_test_database
 from scripts.verify_restore import fingerprint
+
+logger = logging.getLogger(__name__)
 
 
 def get_base_dsn() -> str:
@@ -51,6 +54,22 @@ def create_database(base_dsn: str, dbname: str) -> None:
         with conn.cursor() as cur:
             # Never drop or reuse a database that might belong to another run.
             cur.execute(sql.SQL("CREATE DATABASE {};").format(sql.Identifier(dbname)))
+
+
+def drop_database(base_dsn: str, dbname: str) -> None:
+    """Drop a drill database, tolerating an already-absent one.
+
+    Cleanup must never mask the drill's real result, so a missing database is ignored
+    while any other failure is reported and re-raised by the caller's finally block.
+    """
+    require_test_database(build_db_url(base_dsn, dbname))
+    with psycopg.connect(base_dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE);").format(
+                    sql.Identifier(dbname)
+                )
+            )
 
 
 def seed_synthetic_data(db_url: str) -> dict[str, int]:
@@ -319,79 +338,91 @@ def execute_drill() -> dict:
     # Step 1: Create fresh source and target DBs, preserving every existing DB.
     create_database(base_dsn, source_db)
     create_database(base_dsn, target_db)
-
-    # Step 2: Apply migrations on source
-    applied_migrations = apply_migrations(source_url)
-    assert applied_migrations >= 5, (
-        f"Expected at least 5 migrations applied, got {applied_migrations}"
-    )
-
-    # Step 3: Seed representative synthetic data
-    seed_stats = seed_synthetic_data(source_url)
-
-    # Step 4: Dump source database using pg_dump
     temp_dir = tempfile.mkdtemp(prefix="kunkor_backup_drill_")
-    dump_file = Path(temp_dir) / "kunkor_source.dump"
+    try:
 
-    src_info = conninfo_to_dict(source_url)
-    run_dump(dump_file, source_db, src_info)
+        # Step 2: Apply migrations on source
+        applied_migrations = apply_migrations(source_url)
+        assert applied_migrations >= 5, (
+            f"Expected at least 5 migrations applied, got {applied_migrations}"
+        )
 
-    dump_size_bytes = dump_file.stat().st_size
-    assert dump_size_bytes > 0, "Dump file is empty!"
+        # Step 3: Seed representative synthetic data
+        seed_stats = seed_synthetic_data(source_url)
 
-    # Step 5: Restore into target database using pg_restore
-    tgt_info = conninfo_to_dict(target_url)
-    run_restore(dump_file, target_db, tgt_info)
+        # Step 4: Dump source database using pg_dump
+        dump_file = Path(temp_dir) / "kunkor_source.dump"
 
-    # Step 6: Verify exact fingerprints using verify_restore.fingerprint()
-    source_fp = fingerprint(source_url)
-    target_fp = fingerprint(target_url)
+        src_info = conninfo_to_dict(source_url)
+        run_dump(dump_file, source_db, src_info)
 
-    assert source_fp == target_fp, (
-        f"Fingerprint mismatch between source and restored databases!\n"
-        f"Source: {source_fp}\nTarget: {target_fp}"
-    )
+        dump_size_bytes = dump_file.stat().st_size
+        assert dump_size_bytes > 0, "Dump file is empty!"
 
-    # Step 7: Verify runtime functionality on restored database
-    with psycopg.connect(target_url) as conn:
-        with conn.cursor() as cur:
-            # Query students
-            cur.execute("SELECT COUNT(*) FROM students;")
-            student_count = cur.fetchone()
-            assert student_count is not None and student_count[0] == 2
+        # Step 5: Restore into target database using pg_restore
+        tgt_info = conninfo_to_dict(target_url)
+        run_restore(dump_file, target_db, tgt_info)
 
-            # Query study plans
-            cur.execute("SELECT COUNT(*) FROM study_plans;")
-            plan_count = cur.fetchone()
-            assert plan_count is not None and plan_count[0] == 2
+        # Step 6: Verify exact fingerprints using verify_restore.fingerprint()
+        source_fp = fingerprint(source_url)
+        target_fp = fingerprint(target_url)
 
-            # Test insert on restored audit_events
-            cur.execute(
-                """
-                INSERT INTO audit_events (action, resource_type, metadata)
-                VALUES ('restore_drill.verification', 'system', '{"verified": true}'::jsonb)
-                RETURNING id;
-                """
-            )
-            inserted = cur.fetchone()
-            assert inserted is not None
-            inserted_id = inserted[0]
-            assert inserted_id is not None
+        assert source_fp == target_fp, (
+            f"Fingerprint mismatch between source and restored databases!\n"
+            f"Source: {source_fp}\nTarget: {target_fp}"
+        )
 
-            # Verify append-only trigger still active and rejects UPDATE on restored DB
-            try:
+        # Step 7: Verify runtime functionality on restored database
+        with psycopg.connect(target_url) as conn:
+            with conn.cursor() as cur:
+                # Query students
+                cur.execute("SELECT COUNT(*) FROM students;")
+                student_count = cur.fetchone()
+                assert student_count is not None and student_count[0] == 2
+
+                # Query study plans
+                cur.execute("SELECT COUNT(*) FROM study_plans;")
+                plan_count = cur.fetchone()
+                assert plan_count is not None and plan_count[0] == 2
+
+                # Test insert on restored audit_events
                 cur.execute(
-                    "UPDATE audit_events SET action = 'tampered' WHERE id = %s;",
-                    (inserted_id,),
+                    """
+                    INSERT INTO audit_events (action, resource_type, metadata)
+                    VALUES ('restore_drill.verification', 'system', '{"verified": true}'::jsonb)
+                    RETURNING id;
+                    """
                 )
-                assert False, "Append-only trigger failed to reject UPDATE on restored database!"
-            except psycopg.Error as exc:
-                assert "append-only" in str(exc).lower()
+                inserted = cur.fetchone()
+                assert inserted is not None
+                inserted_id = inserted[0]
+                assert inserted_id is not None
 
-        conn.commit()
+                # Verify append-only trigger still active and rejects UPDATE on restored DB
+                try:
+                    cur.execute(
+                        "UPDATE audit_events SET action = 'tampered' WHERE id = %s;",
+                        (inserted_id,),
+                    )
+                    raise AssertionError(
+                        "Append-only trigger failed to reject UPDATE on restored database!"
+                    )
+                except psycopg.Error as exc:
+                    assert "append-only" in str(exc).lower()
 
-    # Clean up dump file and temp dir
-    shutil.rmtree(temp_dir, ignore_errors=True)
+            conn.commit()
+    finally:
+        # TASK-HARNESS-DB-CLEANUP: the drill created two uniquely named databases on
+        # every run and never removed them, so each drill leaked a source/target pair.
+        # Cleanup runs on success and on failure alike, and cannot change the result.
+        for leaked in (source_db, target_db):
+            try:
+                drop_database(base_dsn, leaked)
+            except Exception as exc:  # noqa: BLE001 - cleanup must not mask outcome
+                logger.warning(
+                    "Could not drop drill database %s: %s", leaked, type(exc).__name__
+                )
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
     return {
         "status": "PASS",
