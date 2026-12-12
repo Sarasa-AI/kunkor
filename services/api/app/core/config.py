@@ -1,7 +1,7 @@
 import json
 import os
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
@@ -51,12 +51,20 @@ class Settings(BaseSettings):
     # Admin & Operations configuration (Phase 5)
     ADMIN_API_KEY: str = ""
 
+    # Resolved once at class creation so test, migration and CLI entry points in one
+    # process agree. Tests set KUNKOR_ENV_FILE="" to ignore a developer's local .env.
+    ENV_FILE: ClassVar[str | None] = os.getenv("KUNKOR_ENV_FILE", ".env") or None
+
     model_config = SettingsConfigDict(
-        env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
         hide_input_in_errors=True,
     )
+
+    def __init__(self, **values: Any) -> None:
+        if "_env_file" not in values:
+            values["_env_file"] = type(self).ENV_FILE
+        super().__init__(**values)
 
     @field_validator("ENVIRONMENT")
     @classmethod

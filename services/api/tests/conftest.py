@@ -1,9 +1,19 @@
+"""Shared test fixtures.
+
+Environment isolation: a developer's untracked ``services/api/.env`` must not change
+test outcomes. CI has no ``.env``, so a local run that reads one can pass or fail
+differently from the merge gate. ``KUNKOR_ENV_FILE`` is set to an empty value *before*
+``app.core.config`` is imported, which makes ``Settings.ENV_FILE`` resolve to ``None``.
+"""
+
 import os
 
-import pytest
+os.environ["KUNKOR_ENV_FILE"] = ""
 
-from scripts.migrate import apply_migrations
-from scripts.migrate_check import require_test_database
+import pytest  # noqa: E402
+
+from scripts.migrate import apply_migrations  # noqa: E402
+from scripts.migrate_check import require_test_database  # noqa: E402
 
 TEST_DB_URL = os.getenv(
     "TEST_DATABASE_URL",
