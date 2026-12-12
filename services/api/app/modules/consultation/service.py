@@ -22,7 +22,9 @@ from app.ai.provider import (
     DeterministicRuleFallbackPlanner,
     NineRouterProvider,
 )
+from app.engines.adherence import assess_adherence
 from app.engines.catalog import catalog_from_resources, get_resources_for_stage, is_plan_trusted
+from app.engines.plan_diff import compute_plan_diff
 from app.engines.validator import (
     TRACK_SUBJECT_ALLOWLIST,
     DeterministicValidationError,
@@ -1053,6 +1055,62 @@ class ConsultationService:
         total_units = len(completed_units) + len(missed_units)
         completion_rate = (len(completed_units) / max(1, total_units)) * 100.0
 
+        # D-16: automatic *remediation* revision is gated on sufficient evidence and a real
+        # lag signal. Two distinct reasons still advance the plan:
+        #   * curriculum_progression - every unit of the active plan is finished, so the
+        #     student needs the next material. This is forward movement, not remediation,
+        #     and stalling it would strand a student who is performing well.
+        #   * lag_remediation - D-16's gated path, requiring sufficient evidence.
+        # The progress log above is always recorded; only the new version is conditional.
+        adherence = self._assess_revision_need(conn, student_id)
+        active_unit_ids = {item["resource_version_id"] for item in active_plan["items"]}
+        # Cumulative, not just today's report: a plan is exhausted once every one of its
+        # units has been completed across the whole history.
+        historically_completed = self.repo.get_completed_unit_ids_for_student(conn, student_id)
+        curriculum_exhausted = bool(active_unit_ids) and active_unit_ids <= set(
+            historically_completed
+        )
+
+        if curriculum_exhausted:
+            revision_trigger = "curriculum_progression"
+        elif adherence["evidence_state"] == "sufficient" and adherence["revision_recommended"]:
+            revision_trigger = "lag_remediation"
+        else:
+            revision_trigger = None
+
+        if revision_trigger is None:
+            reason = (
+                "insufficient_evidence"
+                if adherence["evidence_state"] != "sufficient"
+                else (adherence["lag_class"] or "on_track")
+            )
+            response = self._format_no_revision_message(completion_rate, adherence, reason)
+            if telegram_chat_id:
+                self.repo.enqueue_outbox_event(
+                    conn,
+                    student_id,
+                    "TELEGRAM_MESSAGE_REQUESTED",
+                    "daily_progress",
+                    str(progress_id),
+                    {
+                        "telegram_chat_id": telegram_chat_id,
+                        "message_text": response,
+                        "adherence": adherence,
+                    },
+                )
+            return {
+                "status": "progress_recorded",
+                "revision_triggered": False,
+                "revision_reason": reason,
+                "adherence": adherence,
+                "student_id": str(student_id),
+                "progress_id": str(progress_id),
+                "completion_rate": completion_rate,
+                "plan": None,
+                "citations": [],
+                "response_text": response,
+            }
+
         # 2. Mark current plan superseded
         self.repo.supersede_plan(conn, plan_id, student_id=student_id)
 
@@ -1169,8 +1227,16 @@ class ConsultationService:
                 "response_text": response,
             }
 
-        # 7. Persist revised study plan
+        # 7. Persist revised study plan, with an explicit structural diff (S2-02)
         items_data = [item.model_dump() for item in validated_plan.items]
+        previous_items = active_plan.get("items") or []
+        plan_diff = compute_plan_diff(
+            previous_items,
+            items_data,
+            trigger_reason=revision_trigger,
+            previous_revision_no=current_rev,
+            next_revision_no=next_rev,
+        )
         self.repo.save_study_plan(
             conn=conn,
             plan_id=validated_plan.plan_id,
@@ -1205,11 +1271,20 @@ class ConsultationService:
                 "progress_id": str(progress_id),
                 "completion_rate": completion_rate,
                 "message_text": formatted_message,
+                "trigger_reason": revision_trigger,
+                "lag_class": adherence["lag_class"],
+                "adherence": adherence,
+                "structural_diff": plan_diff,
             },
         )
 
         return {
             "status": "plan_revised",
+            "revision_triggered": True,
+            "revision_reason": revision_trigger,
+            "lag_class": adherence["lag_class"],
+            "adherence": adherence,
+            "structural_diff": plan_diff,
             "student_id": str(student_id),
             "progress_id": str(progress_id),
             "plan_id": str(validated_plan.plan_id),
@@ -1217,6 +1292,67 @@ class ConsultationService:
             "completion_rate": completion_rate,
             "response_text": formatted_message,
         }
+
+    def _assess_revision_need(
+        self,
+        conn: Any,
+        student_id: UUID,
+        *,
+        shared_conn: bool = True,
+    ) -> dict[str, Any]:
+        """Run the S2-01 classifier over this student's own immutable history.
+
+        Only the caller's student_id is ever queried, so the analysis cannot see another
+        student's evidence. Fails closed: any error yields insufficient evidence rather
+        than an unjustified revision.
+        """
+        try:
+            rows = self.repo.get_student_historical_progress(conn, student_id)
+            active_plan = self.repo.get_active_study_plan(conn, student_id)
+            planned = None
+            if active_plan:
+                items = active_plan.get("items") or []
+                total = sum(
+                    int(item.get("duration_minutes") or 0) for item in items
+                )
+                if total > 0:
+                    planned = total
+            return assess_adherence(
+                rows, student_id=student_id, planned_minutes=planned
+            )
+        except Exception:
+            logger.warning(
+                "Adherence assessment unavailable; withholding automatic revision.",
+                exc_info=False,
+            )
+            return {
+                "evidence_state": "insufficient_evidence",
+                "insufficient_evidence_reasons": ["assessment_unavailable"],
+                "lag_class": None,
+                "revision_recommended": False,
+                "warnings": [],
+            }
+
+    @staticmethod
+    def _format_no_revision_message(
+        completion_rate: float,
+        adherence: dict[str, Any],
+        reason: str,
+    ) -> str:
+        """Explain, in Persian, why the plan was not rebuilt this time."""
+        if reason == "insufficient_evidence":
+            header = "📊 گزارش پیشرفت شما ثبت شد."
+            body = "برای بازنگری برنامه، داده کافی از روزهای گذشته ثبت نشده است."
+        elif reason == "on_track":
+            header = "📊 گزارش پیشرفت شما ثبت شد!"
+            body = "روند شما مطابق برنامه است؛ نیازی به بازنگری برنامه نیست."
+        else:
+            header = "📊 گزارش پیشرفت شما ثبت شد!"
+            body = "برنامه فعلی حفظ شد."
+        return (
+            f"{header} درصد تحقق امروز: {completion_rate:.1f}%\n"
+            f"{body}"
+        )
 
     async def validate_or_repair(
         self,

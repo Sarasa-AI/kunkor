@@ -300,8 +300,27 @@ def test_web_daily_progress_revision_loop(test_student):
     }
     res_prog = client.post("/api/v1/consultation/progress", json=progress_payload, headers=headers)
     assert res_prog.status_code == 200
+    day1_data = res_prog.json()
+    # D-16: the first day is recorded but cannot justify a revision.
+    assert day1_data["status"] == "progress_recorded"
+    assert day1_data["revision_triggered"] is False
+    assert day1_data["completion_rate"] == 50.0
+
+    # Second identically lagging day supplies the evidence a revision requires.
+    res_prog = client.post(
+        "/api/v1/consultation/progress",
+        json={
+            "completed_units": [completed_unit],
+            "missed_units": [missed_unit],
+            "duration_spent_minutes": 60,
+        },
+        headers={**headers, "Idempotency-Key": "web-daily-progress-revision-loop-2"},
+    )
+    assert res_prog.status_code == 200
     prog_data = res_prog.json()
     assert prog_data["status"] == "plan_revised"
+    assert prog_data["revision_triggered"] is True
+    assert prog_data["revision_reason"] == "lag_remediation"
     assert prog_data["revision_no"] == 2
     assert prog_data["completion_rate"] == 50.0
 
@@ -318,12 +337,15 @@ def test_web_daily_progress_revision_loop(test_student):
     res_hist = client.get("/api/v1/consultation/history", headers=headers)
     assert res_hist.status_code == 200
     hist_data = res_hist.json()
-    assert hist_data["total_logs"] == 1
+    # Two reports are now on record: the first carried the note, the second supplied the
+    # evidence that justified the revision.
+    assert hist_data["total_logs"] == 2
     log = hist_data["logs"][0]
     assert log["revision_no"] == 1
     assert log["completed_units"] == [completed_unit]
     assert log["missed_units"] == [missed_unit]
     assert log["student_notes"] == "خوب پیش رفت اما وقت برای تست شیمی کم آوردم"
+    assert all(row["revision_no"] == 1 for row in hist_data["logs"])
 
 
 def test_web_progress_validation_errors(test_student, complete_intake_payload):
