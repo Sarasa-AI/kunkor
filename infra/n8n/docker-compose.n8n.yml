@@ -1,0 +1,99 @@
+# =============================================================================
+# Kunkor — n8n Local Dev Staging (isolated from Kunkor core)
+# =============================================================================
+# Usage:
+#   cp .env.n8n.example .env.n8n          # then edit secrets
+#   docker compose -f docker-compose.n8n.yml up -d
+#   docker compose -f docker-compose.n8n.yml down
+#   docker compose -f docker-compose.n8n.yml logs -f
+# =============================================================================
+
+services:
+
+  # ─── n8n database (PostgreSQL 16, isolated) ───────────────────────────
+  n8n-db:
+    image: postgres:16.15-alpine
+    container_name: kunkor-n8n-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kunkor_n8n
+      POSTGRES_PASSWORD: n8n_dev_password
+      POSTGRES_DB: kunkor_n8n
+    volumes:
+      - n8n_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kunkor_n8n -d kunkor_n8n"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - kunkor-n8n-net
+
+  # ─── n8n (v1.80.1 — pinned, not latest) ──────────────────────────────
+  n8n:
+    image: n8nio/n8n:1.80.1
+    container_name: kunkor-n8n-1
+    restart: unless-stopped
+    # Host-side port is configurable (default 5679) so it never collides
+    # with the copy-trading n8n container bound to 5678.
+    ports:
+      - "127.0.0.1:${N8N_HOST_PORT:-5679}:5678"
+    # Reach the macOS host (e.g. 9router on 20128) from inside the container.
+    # "host-gateway" is the portable Docker form — works on macOS and Linux/VPS.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env.n8n
+    environment:
+      N8N_HOST: 0.0.0.0
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_LISTEN_ADDRESS: 0.0.0.0
+      # IMPORTANT: without DB_TYPE=postgresdb n8n silently falls back to
+      # SQLite in the container layer (data lost on recreate). Verified on v1.80.1.
+      DB_TYPE: postgresdb
+      GENERIC_TIMEZONE: "${GENERIC_TIMEZONE:-Asia/Tehran}"
+      # Execution pruning
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "${EXECUTIONS_DATA_PRUNE_MAX_AGE_DAYS:-14}"
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "${EXECUTIONS_DATA_PRUNE_MAX_COUNT:-500}"
+      # AI Gateway URL (override in .env.n8n for 9router switch)
+      AI_GATEWAY_URL: "${AI_GATEWAY_URL:-http://ai-gateway-mock:8080/v1}"
+    depends_on:
+      n8n-db:
+        condition: service_healthy
+    volumes:
+      # Config/cache only (credentials live in Postgres). Keeps the data
+      # dir stable across container recreates.
+      - n8n_data:/home/node/.n8n
+    networks:
+      - kunkor-n8n-net
+
+  # ─── AI Gateway Mock (OpenAI-compatible, simulates 200/429/timeout) ───
+  ai-gateway-mock:
+    build:
+      context: ../../
+      dockerfile: infra/n8n/Dockerfile.ai-gateway-mock
+    container_name: kunkor-ai-gateway-mock
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MOCK_GATEWAY_PORT: 8080
+      # Simulate 429 after this many requests to the same model (0 = no limit)
+      MOCK_429_AFTER: 10
+      # Simulate timeout (ms) — 0 = no timeout
+      MOCK_TIMEOUT_MS: 0
+    networks:
+      - kunkor-n8n-net
+
+volumes:
+  n8n_pg_data:
+    name: kunkor-n8n-pg-data
+  n8n_data:
+    name: kunkor-n8n-data
+
+networks:
+  kunkor-n8n-net:
+    name: kunkor-n8n-net
+    driver: bridge

@@ -1,0 +1,9 @@
+FROM copy-trading-python-agent:latest
+
+WORKDIR /app
+
+COPY infra/n8n/ai_gateway_mock.py .
+
+EXPOSE 8080
+
+CMD ["python", "ai_gateway_mock.py"]

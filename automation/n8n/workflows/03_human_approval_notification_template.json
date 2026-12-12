@@ -1,0 +1,173 @@
+{
+  "name": "03_human_approval_notification_template",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "human-approval",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-1",
+      "name": "ApprovalWebhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        250,
+        300
+      ],
+      "webhookId": "human-approval-staging"
+    },
+    {
+      "parameters": {
+        "fields": {
+          "values": [
+            {
+              "name": "student_id",
+              "value": "={{$json.student_id || $json.studentId}}"
+            },
+            {
+              "name": "plan_version",
+              "value": "={{$json.plan_version || $json.planVersion || 'v1'}}"
+            },
+            {
+              "name": "approval_type",
+              "value": "={{$json.approval_type || $json.approvalType || 'plan_review'}}"
+            },
+            {
+              "name": "review_url",
+              "value": "={{$env.N8N_BASE_URL || 'http://127.0.0.1:5678'}}/workflow/{{'wf-03-human-approval-notification-template'}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "prepare-1",
+      "name": "PreparePayload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        450,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build notification message — no PII\nconst msg = {\n  text: `\n⚠️ *Kunkor — Human Approval Required*\n\nAction: {{approval_type}}\nPlan: {{plan_version}}\n\nPlease review at:\n{{review_url}}\n\n*Do not share student details externally.*\n  `.trim(),\n  reply_markup: {\n    inline_keyboard: [\n      [\n        { text: '✅ Approve', callback_data: 'approve' },\n        { text: '❌ Reject', callback_data: 'reject' }\n      ]\n    ]\n  }\n};\nreturn { notification: msg };"
+      },
+      "id": "format-1",
+      "name": "FormatMessage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        650,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "This node is a placeholder. Connect a Telegram Send Message node here once the bot token is available.\n\nRequired inputs:\n- chat_id (from stored student Telegram ID)\n- text (from FormatMessage output)\n- parse_mode: Markdown",
+        "mode": "text",
+        "height": 150
+      },
+      "id": "placeholder-1",
+      "name": "TelegramSendNotification",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        850,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.N8N_INTERNAL_KUNKOR_API_URL || 'http://api:8000'}}/api/v1/admin/outbox/retry",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "event_type",
+              "value": "human_approval.pending"
+            },
+            {
+              "name": "metadata",
+              "value": "={{JSON.stringify($json)}}"
+            }
+          ]
+        },
+        "specifyBody": "json",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "outbox-1",
+      "name": "LogToOutbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1050,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "ApprovalWebhook": {
+      "main": [
+        [
+          {
+            "node": "PreparePayload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PreparePayload": {
+      "main": [
+        [
+          {
+            "node": "FormatMessage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FormatMessage": {
+      "main": [
+        [
+          {
+            "node": "TelegramSendNotification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TelegramSendNotification": {
+      "main": [
+        [
+          {
+            "node": "LogToOutbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000004",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "kunkor-n8n-staging"
+  },
+  "id": "wf-03-human-approval-template",
+  "tags": []
+}

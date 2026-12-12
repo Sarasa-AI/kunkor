@@ -30,6 +30,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Provision PostgreSQL 16 client tools
+        run: |
+          set -euo pipefail
+          if ! sudo apt-get install -y --no-install-recommends postgresql-client-16; then
+            echo "postgresql-client-16 unavailable in default sources; adding PGDG."
+            # gpg --dearmor needs a controlling terminal, which a runner step lacks,
+            # so install the armored key and point signed-by at the .asc file directly.
+            sudo apt-get install -y --no-install-recommends ca-certificates curl
+            sudo install -d /usr/share/postgresql-common/pgdg
+            key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+              | sudo tee "$key" >/dev/null
+            . /etc/os-release
+            echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+              | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client-16
+          fi
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+
+      - name: Verify PostgreSQL 16 client tools
+        run: |
+          set -euo pipefail
+          pg_dump --version
+          pg_restore --version
+          pg_dump --version | grep -Eq ' 16\.'
+          pg_restore --version | grep -Eq ' 16\.'
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
