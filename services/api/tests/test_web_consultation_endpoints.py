@@ -16,15 +16,18 @@ import json
 import os
 import time
 import uuid
+from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from app.ai.orchestration import PlanningOrchestrator
 from app.core.config import settings
 from app.core.db import get_db_connection
 from app.main import app
+from app.modules.consultation.repository import ConsultationRepository
 
 TEST_DB_URL = os.getenv(
     "TEST_DATABASE_URL",
@@ -93,6 +96,16 @@ def test_student():
             student_id = cur.fetchone()["id"]
             conn.commit()
             return uuid.UUID(str(student_id))
+
+
+@pytest.fixture
+def complete_intake_payload():
+    return {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+    }
 
 
 def signed_headers(user_id=888123456, *, timestamp=None, token="synthetic-test-bot-token"):
@@ -166,6 +179,38 @@ def test_signed_identity_rejects_duplicate_and_malformed_fields(test_student):
             client.get("/api/v1/consultation/me", headers={"Authorization": credential}).status_code
             == 401
         )
+
+
+@pytest.mark.parametrize("missing", ["stage_code", "grade", "daily_study_capacity_minutes"])
+def test_web_intake_missing_required_slot_preserves_draft(test_student, monkeypatch, missing):
+    slots = {"stage_code": "konkur", "grade": "G12", "track": "experimental"}
+    with get_db_connection(test=True) as conn:
+        session = ConsultationRepository.create_intake_session(conn, test_student)
+        ConsultationRepository.update_intake_session(
+            conn, session["id"], "capacity", slots, student_id=test_student
+        )
+        conn.commit()
+
+    planner = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr(PlanningOrchestrator, "propose", planner)
+    payload = {**slots, "daily_study_capacity_minutes": 180}
+    del payload[missing]
+
+    response = TestClient(app).post(
+        "/api/v1/consultation/intake", json=payload, headers=signed_headers()
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Invalid request"}
+    planner.assert_not_called()
+    with get_db_connection(test=True) as conn:
+        latest = ConsultationRepository.get_latest_intake_session(conn, test_student)
+        assert latest is not None
+        assert latest["id"] == session["id"]
+        assert latest["current_step"] == "capacity"
+        assert latest["slots"] == slots
+        assert not latest["is_completed"]
+        assert ConsultationRepository.get_active_study_plan(conn, test_student) is None
 
 
 def test_web_intake_and_active_plan_lifecycle(test_student):
@@ -281,7 +326,7 @@ def test_web_daily_progress_revision_loop(test_student):
     assert log["student_notes"] == "خوب پیش رفت اما وقت برای تست شیمی کم آوردم"
 
 
-def test_web_progress_validation_errors(test_student):
+def test_web_progress_validation_errors(test_student, complete_intake_payload):
     """Submitting empty progress units returns validation error."""
     client = TestClient(app)
     headers = signed_headers()
@@ -295,11 +340,13 @@ def test_web_progress_validation_errors(test_student):
     assert res_no_plan.status_code == 400
 
     # Create plan
-    client.post(
+    res_intake = client.post(
         "/api/v1/consultation/intake",
-        json={"stage_code": "konkur", "grade": "G12", "track": "experimental"},
+        json=complete_intake_payload,
         headers=headers,
     )
+    assert res_intake.status_code == 200
+    assert res_intake.json()["status"] == "plan_generated"
 
     # Empty units: returns 422
     res_empty = client.post(
@@ -310,7 +357,7 @@ def test_web_progress_validation_errors(test_student):
     assert res_empty.status_code == 422
 
 
-def test_web_entitlement_gating(test_student):
+def test_web_entitlement_gating(test_student, complete_intake_payload):
     """When subscription enforcement is enabled, unentitled student is blocked with 403."""
     client = TestClient(app)
     headers = signed_headers()
@@ -330,7 +377,7 @@ def test_web_entitlement_gating(test_student):
     # Blocked without entitlement
     res_blocked = client.post(
         "/api/v1/consultation/intake",
-        json={"stage_code": "konkur", "grade": "G12", "track": "experimental"},
+        json=complete_intake_payload,
         headers=headers,
     )
     assert res_blocked.status_code == 403
@@ -351,7 +398,7 @@ def test_web_entitlement_gating(test_student):
     # Now allowed
     res_allowed = client.post(
         "/api/v1/consultation/intake",
-        json={"stage_code": "konkur", "grade": "G12", "track": "experimental"},
+        json=complete_intake_payload,
         headers=headers,
     )
     assert res_allowed.status_code == 200
@@ -388,10 +435,17 @@ def test_web_write_preflight_allows_auth_and_idempotency():
     assert "idempotency-key" in response.headers["access-control-allow-headers"].lower()
 
 
-def test_web_intake_replay_conflict_and_structured_constraints(test_student):
+def test_web_intake_replay_conflict_and_structured_constraints(
+    test_student, complete_intake_payload
+):
     client = TestClient(app)
     headers = signed_headers()
-    body = {"goal_code": "review", "study_days": [0, 5], "max_session_minutes": 25}
+    body = {
+        **complete_intake_payload,
+        "goal_code": "review",
+        "study_days": [0, 5],
+        "max_session_minutes": 25,
+    }
     first = client.post("/intake", json=body, headers=headers)
     assert first.status_code == 200
     replay = client.post("/intake", json=body, headers=headers)
@@ -433,14 +487,14 @@ def test_web_intake_replay_conflict_and_structured_constraints(test_student):
         assert cur.fetchone()["n"] == 1
 
 
-def test_concurrent_web_intake_replay_creates_one_plan(test_student):
+def test_concurrent_web_intake_replay_creates_one_plan(test_student, complete_intake_payload):
     from concurrent.futures import ThreadPoolExecutor
 
     headers = signed_headers()
 
     def request_once(_):
         with TestClient(app) as client:
-            return client.post("/intake", json={}, headers=headers)
+            return client.post("/intake", json=complete_intake_payload, headers=headers)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(request_once, range(2)))
@@ -451,7 +505,8 @@ def test_concurrent_web_intake_replay_creates_one_plan(test_student):
         assert cur.fetchone()["n"] == 1
 
 
-def test_web_writes_require_request_key(test_student):
+def test_web_writes_require_request_key(test_student, complete_intake_payload):
     headers = signed_headers()
     headers.pop("Idempotency-Key")
-    assert TestClient(app).post("/intake", json={}, headers=headers).status_code == 422
+    response = TestClient(app).post("/intake", json=complete_intake_payload, headers=headers)
+    assert response.status_code == 422
