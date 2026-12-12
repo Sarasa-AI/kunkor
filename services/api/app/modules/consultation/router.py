@@ -62,10 +62,10 @@ class SubmitProgressRequest(BaseModel):
 
 
 class WebIntakeRequest(BaseModel):
-    stage_code: StageCode = "konkur"
-    grade: GradeCode = "G12"
+    stage_code: StageCode
+    grade: GradeCode
     track: TrackCode = "experimental"
-    daily_study_capacity_minutes: int = Field(default=180, ge=15, le=720)
+    daily_study_capacity_minutes: int = Field(ge=15, le=720)
     weak_subjects: list[str] = Field(default_factory=list)
     goal_code: Literal["school", "exam", "review"] = "exam"
     study_days: list[Weekday] = Field(
