@@ -264,7 +264,7 @@ def test_web_intake_and_active_plan_lifecycle(test_student):
     assert res_alias.json()["plan"]["id"] == plan_data["plan"]["id"]
 
 
-def test_web_daily_progress_revision_loop(test_student):
+def test_web_daily_progress_revision_loop(test_student, revision_clock):
     """
     Student submits daily progress via web, resulting in Rev 2 generation
     with missed unit carryover.
@@ -307,6 +307,7 @@ def test_web_daily_progress_revision_loop(test_student):
     assert day1_data["completion_rate"] == 50.0
 
     # Second identically lagging day supplies the evidence a revision requires.
+    revision_clock(1)
     res_prog = client.post(
         "/api/v1/consultation/progress",
         json={
@@ -346,6 +347,125 @@ def test_web_daily_progress_revision_loop(test_student):
     assert log["missed_units"] == [missed_unit]
     assert log["student_notes"] == "خوب پیش رفت اما وقت برای تست شیمی کم آوردم"
     assert all(row["revision_no"] == 1 for row in hist_data["logs"])
+
+
+def test_plan_evidence_window_starts_at_plan_creation(test_student):
+    with get_db_connection(test=True) as conn:
+        plan_id = uuid.uuid4()
+        ConsultationRepository.save_study_plan(
+            conn, plan_id, test_student, 1, "konkur", "test", "test", {}, []
+        )
+        active = ConsultationRepository.get_active_study_plan(conn, test_student)
+        assert active and active["id"] == plan_id
+        rows = conn.execute(
+            """
+            INSERT INTO daily_progress_logs (
+                student_id, plan_id, revision_no, completed_units, missed_units,
+                duration_spent_minutes, completion_rate, created_at
+            ) SELECT %s, %s, 1, '[]', '["test-unit"]', 10, 0, stamp
+            FROM (VALUES (%s::timestamptz - interval '1 second'), (%s::timestamptz)) t(stamp)
+            RETURNING id, created_at
+            """,
+            (test_student, plan_id, active["created_at"], active["created_at"]),
+        ).fetchall()
+        history = ConsultationRepository.get_student_historical_progress(conn, test_student)
+        assert len(history) == 2
+        evidence = ConsultationRepository.get_plan_progress_evidence(
+            conn, test_student, plan_id, 1, active["created_at"]
+        )
+        at_start = next(row for row in rows if row["created_at"] == active["created_at"])
+        assert [row["id"] for row in evidence] == [at_start["id"]]
+
+
+def test_web_revision_window_and_v1_v2_v3_history(
+    test_student, revision_clock, complete_intake_payload
+):
+    client = TestClient(app)
+    headers = signed_headers()
+    response = client.post(
+        "/api/v1/consultation/intake",
+        json={**complete_intake_payload, "weak_subjects": ["biology"]},
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    def active_plan():
+        with get_db_connection(test=True) as conn:
+            return ConsultationRepository.get_active_study_plan(conn, test_student)
+
+    def progress_on(plan, day):
+        revision_clock(day)
+        units = [item["resource_version_id"] for item in plan["items"]]
+        assert len(units) >= 3
+        response = client.post(
+            "/api/v1/consultation/progress",
+            json={"completed_units": units[:1], "missed_units": units[1:],
+                  "duration_spent_minutes": 30},
+            headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def snapshot(conn, plan):
+        row = ConsultationRepository.get_study_plan_by_id(conn, test_student, plan["id"])
+        assert row and row["items"]
+        return row
+
+    v1 = active_plan()
+    assert v1 and v1["revision_no"] == 1
+    with get_db_connection(test=True) as conn:
+        v1_before = snapshot(conn, v1)
+
+    def assert_first_day(result, reports):
+        assert result["status"] == "progress_recorded"
+        assert result["revision_triggered"] is False
+        assert result["revision_reason"] == "insufficient_evidence"
+        evidence = result["adherence"]
+        assert evidence["observation_days"] == 1
+        assert evidence["usable_rows"] == reports
+        assert evidence["lag_class"] is None
+        assert evidence["revision_recommended"] is False
+
+    assert_first_day(progress_on(v1, 0), 1)
+    assert_first_day(progress_on(v1, 0), 2)
+    rev2 = progress_on(v1, 1)
+    v2 = active_plan()
+    assert v2 and v2["revision_no"] == 2
+    with get_db_connection(test=True) as conn:
+        v2_before = snapshot(conn, v2)
+
+    # Both previous dates still exist in history, but neither counts for v2.
+    assert_first_day(progress_on(v2, 1), 1)
+    assert active_plan()["id"] == v2["id"]
+    rev3 = progress_on(v2, 2)
+    v3 = active_plan()
+    assert v3 and v3["revision_no"] == 3
+
+    with get_db_connection(test=True) as conn:
+        assert snapshot(conn, v1) == {**v1_before, "status": "superseded"}
+        assert snapshot(conn, v2) == {**v2_before, "status": "superseded"}
+        logs = ConsultationRepository.get_student_historical_progress(conn, test_student)
+        assert [row["revision_no"] for row in logs] == [1, 1, 1, 2, 2]
+        for previous, current, result in [(v1, v2, rev2), (v2, v3, rev3)]:
+            assert result["status"] == "plan_revised"
+            assert result["revision_reason"] == "lag_remediation"
+            assert result["adherence"]["observation_days"] == 2
+            assert result["revision_no"] == current["revision_no"]
+            diff = result["structural_diff"]
+            assert diff["previous_revision_no"] == previous["revision_no"]
+            assert diff["next_revision_no"] == current["revision_no"]
+            assert diff["trigger_reason"] == "lag_remediation"
+            assert diff["removed"] == [previous["items"][0]["resource_version_id"]]
+            events = conn.execute(
+                "SELECT payload FROM outbox_events WHERE student_id = %s AND aggregate_id = %s "
+                "AND event_type = 'STUDY_PLAN_REVISION_REQUESTED'",
+                (test_student, str(current["id"])),
+            ).fetchall()
+            assert len(events) == 1
+            assert events[0]["payload"]["structural_diff"] == diff
+            source = next(row for row in logs if str(row["id"]) == result["progress_id"])
+            assert source["plan_id"] == previous["id"]
+            assert str(source["id"]) == events[0]["payload"]["progress_id"]
 
 
 def test_web_progress_validation_errors(test_student, complete_intake_payload):

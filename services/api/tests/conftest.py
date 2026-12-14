@@ -29,6 +29,44 @@ def setup_test_database():
 
 
 @pytest.fixture
+def revision_clock():
+    """Set insert timestamps on the disposable DB, without rewriting historical rows."""
+    from datetime import datetime, timedelta, timezone
+
+    import psycopg
+    from psycopg import sql
+
+    start = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    tables = ("study_plans", "daily_progress_logs")
+
+    def set_day(day: int) -> None:
+        stamp = sql.Literal(start + timedelta(days=day))
+        statement = sql.SQL(
+            "CREATE OR REPLACE FUNCTION test_revision_clock() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$ BEGIN NEW.created_at := {}; RETURN NEW; END; $$"
+        ).format(stamp)
+        with psycopg.connect(TEST_DB_URL) as conn:
+            conn.execute(statement)
+
+    set_day(0)
+    try:
+        with psycopg.connect(TEST_DB_URL) as conn:
+            for table in tables:
+                conn.execute(sql.SQL(
+                    "CREATE TRIGGER test_revision_clock BEFORE INSERT ON {} "
+                    "FOR EACH ROW EXECUTE FUNCTION test_revision_clock()"
+                ).format(sql.Identifier(table)))
+        yield set_day
+    finally:
+        with psycopg.connect(TEST_DB_URL) as conn:
+            for table in tables:
+                conn.execute(sql.SQL("DROP TRIGGER IF EXISTS test_revision_clock ON {}").format(
+                    sql.Identifier(table)
+                ))
+            conn.execute("DROP FUNCTION test_revision_clock()")
+
+
+@pytest.fixture
 def synthetic_planner_catalog(monkeypatch):
     """Opt-in test catalog; empty-catalog acceptance never requests this fixture."""
     from app.engines import catalog

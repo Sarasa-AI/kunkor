@@ -146,7 +146,7 @@ def _complete_intake_for_student(chat_id: int) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_multi_day_progress_reporting_and_revision_flow():
+async def test_multi_day_progress_reporting_and_revision_flow(revision_clock):
     """
     Test Day 1 intake -> Day 1 progress check-in -> Day 2 Plan Rev 2 generation.
     """
@@ -224,6 +224,7 @@ async def test_multi_day_progress_reporting_and_revision_flow():
             "text": "/progress completed=konkur_bio_g12_ch1 missed=konkur_chem_g12_ch1 duration=90",
         },
     }
+    revision_clock(1)
     res_prog2 = client.post("/api/v1/telegram/webhook", json=second_update)
     assert res_prog2.status_code == 200
     prog_data = res_prog2.json()
@@ -384,7 +385,7 @@ async def test_append_only_protection_on_daily_progress_logs():
 
 
 @pytest.mark.asyncio
-async def test_persian_progress_report_parsing_and_revision():
+async def test_persian_progress_report_parsing_and_revision(revision_clock):
     """
     Verify Persian text reporting:
     /progress تکمیل: bio | نرسیدم: chem | زمان: 120 دقیقه | یادداشت: عالی بود
@@ -428,6 +429,7 @@ async def test_persian_progress_report_parsing_and_revision():
             ),
         },
     }
+    revision_clock(1)
     res2 = client.post("/api/v1/telegram/webhook", json=follow_up)
     assert res2.status_code == 200
     data = res2.json()

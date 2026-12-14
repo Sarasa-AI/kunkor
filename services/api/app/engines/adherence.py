@@ -24,7 +24,7 @@ The thresholds are module-level constants so a policy change is a one-line, revi
 diff rather than a scattered literal.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal, Optional, Sequence
 
@@ -98,6 +98,18 @@ def _sort_key(row: dict[str, Any]) -> tuple[str, str]:
     return (created_key, str(row.get("id", "")))
 
 
+def _observation_day(value: Any) -> date | None:
+    """Use UTC calendar dates, independent of the database session time zone."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return None
+    return value.astimezone(timezone.utc).date()
+
+
 def _classify(ratio: Decimal) -> LagClass:
     for floor, label in LAG_BANDS:
         if ratio >= floor:
@@ -150,7 +162,7 @@ def assess_adherence(
     completed_total = 0
     missed_total = 0
     actual_minutes_total = 0
-    observation_days: set[str] = set()
+    observation_days: set[date] = set()
     usable_rows = 0
     dropped: list[dict[str, str]] = []
 
@@ -173,29 +185,28 @@ def assess_adherence(
             dropped.append({"index": str(index), "reason": "empty_observation"})
             continue
 
+        day = _observation_day(row.get("created_at"))
+        if day is None:
+            dropped.append({"index": str(index), "reason": "invalid_observation_timestamp"})
+            continue
+
         completed_total += len(completed)
         missed_total += len(missed)
         actual_minutes_total += int(minutes)
         usable_rows += 1
-        created = row.get("created_at")
-        observation_days.add(
-            created.date().isoformat() if isinstance(created, datetime) else str(created)
-        )
+        observation_days.add(day)
 
     coverage = (
         Decimal(usable_rows) / Decimal(len(ordered)) if ordered else Decimal("0")
     )
 
     # --- Evidence sufficiency (DEC-MIN-EVIDENCE) ---------------------------------
-    # Sufficiency is measured in usable *reports*, not calendar dates. A student who
-    # submits twice on one day has given two independent observations; counting distinct
-    # dates instead would silently discard real evidence and is what this guard uses.
-    distinct_observations = max(len(observation_days), usable_rows)
+    # Multiple usable reports on the same UTC date contribute only one day to D-16.
     sufficient = True
     if not ordered:
         sufficient = False
         reasons.append("no_progress_logs")
-    if usable_rows < min_observation_days or distinct_observations < min_observation_days:
+    if len(observation_days) < min_observation_days:
         sufficient = False
         reasons.append("insufficient_observation_days")
     if coverage < MIN_REQUIRED_FIELD_COVERAGE:
@@ -255,7 +266,7 @@ def assess_adherence(
         ),
         "deviation_direction": direction,
         "observation_days": len(observation_days),
-        "distinct_observations": distinct_observations,
+        "distinct_observations": usable_rows,  # Report count for diagnostics, not the D-16 gate.
         "usable_rows": usable_rows,
         "total_rows": len(ordered),
         "field_coverage": str(coverage.quantize(Decimal("0.0001"))),

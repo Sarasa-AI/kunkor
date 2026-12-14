@@ -109,8 +109,8 @@ rejects `UPDATE`/`DELETE` on plan and items with SQLSTATE 42501; cross-tenant su
 | `make migrate-check` | **12** applied / rolled back / re-applied | **VERIFIED** |
 | Retention suite | 11/11 pass | **VERIFIED** |
 
-## Not done
+## Follow-up — exact D-16 day and version gates
 
-- **No push.** Awaiting `PUSH APPROVED` for PR #6.
-- No manual revision endpoint exists, so none was preserved; adding one would need its own
-  authorization and audit design.
+PR #6 merged as `6f06e30` (CI run `49012933677`, 433 passes). The earlier report-count rule in §4 is superseded: the owner kept **two distinct calendar days**, represented in UTC. The classifier refuses to count missing or invalid timestamps. Lag/deviation reads only the locked active plan's student, plan ID, revision, and timestamps at or after creation. Progress insertion uses `clock_timestamp()` like plan creation so a request that waited on the student lock does not inherit a pre-activation timestamp. The separate cumulative curriculum-progression path is unchanged.
+
+Local validation on PostgreSQL 16.16 with live integrations disabled: 439 tests passed (433 baseline + 4 UTC/day cases + 2 database/API cases, none removed); Ruff and Mypy passed, all 47 routes passed the authorization matrix, no import violations were found, and all 12 migrations passed the round-trip. `test_web_revision_window_and_v1_v2_v3_history` checks same-day insufficiency, independent evidence for each version, unchanged prior plan/item rows except for the allowed status transition, and both structural diffs persisted in outbox events. The local fix still requires its own CI and owner approval; no manual revision endpoint was added.
