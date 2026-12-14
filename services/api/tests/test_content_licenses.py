@@ -92,7 +92,7 @@ def test_anonymous_and_two_signed_students_cannot_access_licenses(
     assert client.get(f"{LICENSES}/{item['id']}", headers=OWNER_HEADERS).json() == item
 
 
-def test_optional_draft_missing_fk_and_inactive_publication(catalog_client):
+def test_optional_draft_missing_fk_and_inactive_publication(catalog_client, offline_observe):
     client, _ = catalog_client
     draft = book(client)
     assert draft["license_ref"] is None and draft["status"] == "draft"
@@ -104,7 +104,15 @@ def test_optional_draft_missing_fk_and_inactive_publication(catalog_client):
     item = grant(client)
     reviewed = book(client, license_ref=item["id"], **REVIEW)
     action(client, reviewed, "approve", kind="books")
-    denied = action(client, reviewed, "publish", kind="books", expected=409)
+    publication = client.post(
+        f"/admin/content/books/{reviewed['id']}/publish", json={}, headers=OWNER_HEADERS
+    )
+    denied = publication.json()
+    offline_observe("g10_inactive_license", {
+        "verdict": publication.status_code,
+        "reason": denied.get("detail") if publication.status_code == 409 else None,
+    })
+    assert publication.status_code == 409
     assert "active rights" in denied["detail"]
 
 
@@ -157,7 +165,7 @@ def test_legacy_grant_cannot_publish_section_text_without_normalized_rights(cata
 
 
 def test_metadata_only_keeps_unknown_counts_and_revocation_hides_referenced_items(
-    catalog_client, monkeypatch
+    catalog_client, monkeypatch, offline_observe
 ):
     from app.main import app
     from app.modules.identity.auth import require_student_access
@@ -179,10 +187,19 @@ def test_metadata_only_keeps_unknown_counts_and_revocation_hides_referenced_item
     assert metadata["page_count"] is None and metadata["test_count"] == 7
     assert {row["id"] for row in published(client, parent)} == {target["id"], sibling["id"]}
     assert client.patch(path, json={"is_active": False}, headers=OWNER_HEADERS).status_code == 200
-    assert client.get(f"/content/books/{parent['id']}").status_code == 404
-    assert [row["id"] for row in published(client, parent)] == [sibling["id"]]
+    detail = client.get(f"/content/books/{parent['id']}")
+    visible = published(client, parent)
     rows = ContentService().get_agent_resources(conn, stage_code="upper_secondary", grade=10)
-    assert target["id"] not in {row["resource_id"] for row in rows}
+    planner_hidden = target["id"] not in {row["resource_id"] for row in rows}
+    offline_observe("g10_revoked_license", {
+        "verdict": detail.status_code,
+        "reason": detail.json().get("detail") if detail.status_code == 404 else None,
+        "planner_hidden": planner_hidden,
+        "only_unrelated_sibling_visible": [row["id"] for row in visible] == [sibling["id"]],
+    })
+    assert detail.status_code == 404
+    assert [row["id"] for row in visible] == [sibling["id"]]
+    assert planner_hidden
 
 
 def test_active_grant_does_not_replace_per_item_verification(catalog_client):

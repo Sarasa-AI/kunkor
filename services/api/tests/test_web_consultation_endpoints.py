@@ -378,7 +378,7 @@ def test_plan_evidence_window_starts_at_plan_creation(test_student):
 
 
 def test_web_revision_window_and_v1_v2_v3_history(
-    test_student, revision_clock, complete_intake_payload
+    test_student, revision_clock, complete_intake_payload, offline_observe
 ):
     client = TestClient(app)
     headers = signed_headers()
@@ -426,18 +426,41 @@ def test_web_revision_window_and_v1_v2_v3_history(
         assert evidence["lag_class"] is None
         assert evidence["revision_recommended"] is False
 
+    def observe_progress(case_id, result):
+        evidence = result.get("adherence", {})
+        diff = result.get("structural_diff", {})
+        offline_observe(case_id, {
+            "verdict": result.get("status"),
+            "reason": result.get("revision_reason"),
+            "observation_days": evidence.get("observation_days"),
+            "usable_rows": evidence.get("usable_rows"),
+            "lag_class": evidence.get("lag_class"),
+            "revision_recommended": evidence.get("revision_recommended"),
+            "revision_triggered": result.get("revision_triggered"),
+            "diff": {key: diff[key] for key in (
+                "schema_version", "previous_revision_no", "next_revision_no",
+                "trigger_reason", "removed", "added",
+            ) if key in diff} if diff else None,
+        })
+
     assert_first_day(progress_on(v1, 0), 1)
-    assert_first_day(progress_on(v1, 0), 2)
+    same_day = progress_on(v1, 0)
+    observe_progress("g12_d16_same_day", same_day)
+    assert_first_day(same_day, 2)
     rev2 = progress_on(v1, 1)
+    observe_progress("g12_d16_second_day", rev2)
     v2 = active_plan()
     assert v2 and v2["revision_no"] == 2
     with get_db_connection(test=True) as conn:
         v2_before = snapshot(conn, v2)
 
     # Both previous dates still exist in history, but neither counts for v2.
-    assert_first_day(progress_on(v2, 1), 1)
+    fresh = progress_on(v2, 1)
+    observe_progress("g12_d16_fresh_version", fresh)
+    assert_first_day(fresh, 1)
     assert active_plan()["id"] == v2["id"]
     rev3 = progress_on(v2, 2)
+    observe_progress("g12_d16_second_revision", rev3)
     v3 = active_plan()
     assert v3 and v3["revision_no"] == 3
 

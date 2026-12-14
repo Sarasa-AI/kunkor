@@ -29,6 +29,17 @@ def setup_test_database():
 
 
 @pytest.fixture
+def offline_observe(request):
+    """Opt-in scorecard sink; regular pytest runs keep the original assertions."""
+    from scripts.evaluate_plans import OBSERVER_PLUGIN
+
+    observer = request.config.pluginmanager.get_plugin(OBSERVER_PLUGIN)
+    if observer is not None:
+        return observer
+    return lambda _case_id, _actual: None
+
+
+@pytest.fixture
 def revision_clock():
     """Set insert timestamps on the disposable DB, without rewriting historical rows."""
     from datetime import datetime, timedelta, timezone

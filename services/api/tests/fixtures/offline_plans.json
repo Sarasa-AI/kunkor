@@ -1,126 +1,324 @@
 {
-  "version": 2,
+  "version": 3,
   "kind": "synthetic_offline",
   "cases": [
     {
       "id": "primary_low",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "primary_low",
         "grade": "G02",
         "daily_study_capacity_minutes": 30,
-        "weak_subjects": ["reading_fluency"]
+        "weak_subjects": [
+          "reading_fluency"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "primary_high",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "primary_high",
         "grade": "G05",
         "daily_study_capacity_minutes": 60,
-        "weak_subjects": ["mathematics"]
+        "weak_subjects": [
+          "mathematics"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "lower_secondary",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "lower_secondary",
         "grade": "G09",
         "daily_study_capacity_minutes": 90,
-        "weak_subjects": ["science"]
+        "weak_subjects": [
+          "science"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "upper_secondary",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "upper_secondary",
         "grade": "G10",
         "track": "experimental",
         "daily_study_capacity_minutes": 90,
-        "weak_subjects": ["physics"]
+        "weak_subjects": [
+          "physics"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "konkur_experimental",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "konkur",
         "grade": "G12",
         "track": "experimental",
         "daily_study_capacity_minutes": 180,
-        "weak_subjects": ["biology"]
+        "weak_subjects": [
+          "biology"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "konkur_mathematics",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "konkur",
         "grade": "G12",
         "track": "mathematics",
         "daily_study_capacity_minutes": 180,
-        "weak_subjects": ["calculus"]
+        "weak_subjects": [
+          "calculus"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "konkur_humanities",
-      "scenario_type": "positive_generation",
-      "expected_outcome": "generate_plan",
-      "expected_refusal_reason": null,
       "intake": {
         "stage_code": "konkur",
         "grade": "G12",
         "track": "humanities",
         "daily_study_capacity_minutes": 180,
-        "weak_subjects": ["sociology"]
+        "weak_subjects": [
+          "sociology"
+        ]
       },
-      "available": true
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "weak_subject_coverage": 1.0
+      }
     },
     {
       "id": "missing_grade",
-      "scenario_type": "negative_boundary",
-      "expected_outcome": "refuse_plan",
-      "expected_refusal_reason": "no_matching_resources_for_grade",
       "intake": {
         "stage_code": "primary_high",
         "grade": "G04",
         "daily_study_capacity_minutes": 30
       },
-      "available": false
+      "expected": {
+        "verdict": "refuse_plan",
+        "reason": "empty_proposal",
+        "items": 0
+      }
     },
     {
       "id": "insufficient_time",
-      "scenario_type": "negative_boundary",
-      "expected_outcome": "refuse_plan",
-      "expected_refusal_reason": "capacity_below_minimum_resource_duration",
       "intake": {
         "stage_code": "konkur",
         "grade": "G12",
         "track": "experimental",
         "daily_study_capacity_minutes": 10
       },
-      "available": false
+      "expected": {
+        "verdict": "refuse_plan",
+        "reason": "empty_proposal",
+        "items": 0
+      }
+    },
+    {
+      "id": "g10_capacity_44",
+      "intake": {
+        "stage_code": "upper_secondary",
+        "grade": "G10",
+        "track": "experimental",
+        "weak_subjects": [
+          "physics"
+        ],
+        "daily_study_capacity_minutes": 44
+      },
+      "expected": {
+        "verdict": "refuse_plan",
+        "reason": "empty_proposal",
+        "items": 0
+      }
+    },
+    {
+      "id": "g10_capacity_45",
+      "intake": {
+        "stage_code": "upper_secondary",
+        "grade": "G10",
+        "track": "experimental",
+        "weak_subjects": [
+          "physics"
+        ],
+        "daily_study_capacity_minutes": 45
+      },
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "items": 1,
+        "total_minutes": 45,
+        "capacity_minutes": 45
+      }
+    },
+    {
+      "id": "g11_exam_target_tight_capacity",
+      "intake": {
+        "stage_code": "upper_secondary",
+        "grade": "G11",
+        "track": "experimental",
+        "goal_code": "exam",
+        "target_exam": "school_final",
+        "daily_study_capacity_minutes": 45,
+        "weak_subjects": [
+          "chemistry"
+        ]
+      },
+      "expected": {
+        "verdict": "generate_plan",
+        "reason": "validator_accepted",
+        "items": 1,
+        "total_minutes": 45,
+        "capacity_minutes": 45,
+        "weak_subject_coverage": 1.0
+      }
+    }
+  ],
+  "api_cases": [
+    {
+      "id": "g12_missing_capacity",
+      "test_node": "tests/test_empty_catalog_startup.py::test_intake_can_resume_and_wait_for_trusted_content",
+      "expected": {
+        "verdict": "clarification_required",
+        "reason": "capacity"
+      }
+    },
+    {
+      "id": "g12_empty_catalog",
+      "test_node": "tests/test_empty_catalog_startup.py::test_intake_can_resume_and_wait_for_trusted_content",
+      "expected": {
+        "verdict": "awaiting_content",
+        "reason": "awaiting_content",
+        "bot_verdict": "awaiting_content",
+        "no_plan": true,
+        "no_citations": true
+      }
+    },
+    {
+      "id": "g12_d16_same_day",
+      "test_node": "tests/test_web_consultation_endpoints.py::test_web_revision_window_and_v1_v2_v3_history",
+      "expected": {
+        "verdict": "progress_recorded",
+        "reason": "insufficient_evidence",
+        "observation_days": 1,
+        "usable_rows": 2,
+        "lag_class": null,
+        "revision_recommended": false,
+        "revision_triggered": false,
+        "diff": null
+      }
+    },
+    {
+      "id": "g12_d16_fresh_version",
+      "test_node": "tests/test_web_consultation_endpoints.py::test_web_revision_window_and_v1_v2_v3_history",
+      "expected": {
+        "verdict": "progress_recorded",
+        "reason": "insufficient_evidence",
+        "observation_days": 1,
+        "usable_rows": 1,
+        "lag_class": null,
+        "revision_recommended": false,
+        "revision_triggered": false,
+        "diff": null
+      }
+    },
+    {
+      "id": "g12_d16_second_day",
+      "test_node": "tests/test_web_consultation_endpoints.py::test_web_revision_window_and_v1_v2_v3_history",
+      "expected": {
+        "verdict": "plan_revised",
+        "reason": "lag_remediation",
+        "observation_days": 2,
+        "revision_recommended": true,
+        "revision_triggered": true,
+        "diff": {
+          "schema_version": "1.0",
+          "previous_revision_no": 1,
+          "next_revision_no": 2,
+          "trigger_reason": "lag_remediation",
+          "removed": [
+            "konkur_bio_g12_ch1"
+          ],
+          "added": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        "usable_rows": 3,
+        "lag_class": "significant_lag"
+      }
+    },
+    {
+      "id": "g12_d16_second_revision",
+      "test_node": "tests/test_web_consultation_endpoints.py::test_web_revision_window_and_v1_v2_v3_history",
+      "expected": {
+        "verdict": "plan_revised",
+        "reason": "lag_remediation",
+        "observation_days": 2,
+        "revision_recommended": true,
+        "revision_triggered": true,
+        "diff": {
+          "schema_version": "1.0",
+          "previous_revision_no": 2,
+          "next_revision_no": 3,
+          "trigger_reason": "lag_remediation",
+          "removed": [
+            "konkur_bio_g12_ch2"
+          ],
+          "added": [
+            "konkur_math_g12_calc"
+          ]
+        },
+        "usable_rows": 2,
+        "lag_class": "significant_lag"
+      }
+    },
+    {
+      "id": "g10_inactive_license",
+      "test_node": "tests/test_content_licenses.py::test_optional_draft_missing_fk_and_inactive_publication",
+      "expected": {
+        "verdict": 409,
+        "reason": "Publication requires active rights for the referenced license and payload"
+      }
+    },
+    {
+      "id": "g10_revoked_license",
+      "test_node": "tests/test_content_licenses.py::test_metadata_only_keeps_unknown_counts_and_revocation_hides_referenced_items",
+      "expected": {
+        "verdict": 404,
+        "reason": "Published book not found",
+        "planner_hidden": true,
+        "only_unrelated_sibling_visible": true
+      }
     }
   ]
 }
