@@ -333,14 +333,16 @@ class ConsultationRepository:
     ) -> UUID:
         total_units = len(completed_units) + len(missed_units)
         rate = (len(completed_units) / max(1, total_units)) * 100.0
+        # Like plan creation, use the statement's wall clock, not the transaction start.
+        # A request queued on the student lock may have started before this plan existed.
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
                 INSERT INTO daily_progress_logs (
                     student_id, plan_id, revision_no, completed_units,
-                    missed_units, duration_spent_minutes, completion_rate, student_notes
+                    missed_units, duration_spent_minutes, completion_rate, student_notes, created_at
                 )
-                VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s)
+                VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, clock_timestamp())
                 RETURNING id;
                 """,
                 (
@@ -413,6 +415,29 @@ class ConsultationRepository:
                 """,
                 (plan_id, student_id, student_id),
             )
+
+    @staticmethod
+    def get_plan_progress_evidence(
+        conn: psycopg.Connection[Any],
+        student_id: UUID,
+        plan_id: UUID,
+        revision_no: int,
+        started_at: datetime,
+    ) -> list[dict[str, Any]]:
+        """Fetch only the locked active version's observations, not free-text notes."""
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                """
+                SELECT id, student_id, completed_units, missed_units,
+                       duration_spent_minutes, created_at
+                FROM daily_progress_logs
+                WHERE student_id = %s AND plan_id = %s AND revision_no = %s
+                  AND created_at >= %s
+                ORDER BY created_at ASC, id ASC;
+                """,
+                (student_id, plan_id, revision_no, started_at),
+            )
+            return [dict(row) for row in cur.fetchall()]
 
     @staticmethod
     def get_student_historical_progress(

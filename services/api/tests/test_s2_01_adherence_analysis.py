@@ -155,6 +155,25 @@ def test_single_day_never_recommends_a_revision_even_when_performing_badly():
 
 
 @pytest.mark.parametrize(
+    "second_timestamp, days, classification",
+    [
+        ("2026-12-01T22:00:00Z", 1, None),
+        ("2026-12-02T00:30:00+02:00", 1, None),  # December 1 in UTC.
+        ("2026-12-02T00:00:00Z", 2, "critical_lag"),
+        ("invalid-timestamp", 1, None),
+    ],
+)
+def test_revision_gate_counts_usable_utc_calendar_days(second_timestamp, days, classification):
+    logs = [make_log(missed=["a"]), make_log(missed=["a"], created_at=second_timestamp)]
+    result = assess_adherence(logs, student_id=STUDENT)
+    assert result["observation_days"] == days
+    assert result["usable_rows"] == (1 if second_timestamp == "invalid-timestamp" else 2)
+    assert result["evidence_state"] == ("sufficient" if classification else "insufficient_evidence")
+    assert result["lag_class"] == classification
+    assert result["revision_recommended"] is bool(classification)
+
+
+@pytest.mark.parametrize(
     "missing_field", ["completed_units", "missed_units", "duration_spent_minutes"]
 )
 def test_missing_required_field_blocks_classification(missing_field):

@@ -1062,7 +1062,7 @@ class ConsultationService:
         #     and stalling it would strand a student who is performing well.
         #   * lag_remediation - D-16's gated path, requiring sufficient evidence.
         # The progress log above is always recorded; only the new version is conditional.
-        adherence = self._assess_revision_need(conn, student_id)
+        adherence = self._assess_revision_need(conn, student_id, active_plan)
         active_unit_ids = {item["resource_version_id"] for item in active_plan["items"]}
         # Cumulative, not just today's report: a plan is exhausted once every one of its
         # units has been completed across the whole history.
@@ -1295,30 +1295,19 @@ class ConsultationService:
 
     def _assess_revision_need(
         self,
-        conn: Any,
+        conn: psycopg.Connection[Any],
         student_id: UUID,
-        *,
-        shared_conn: bool = True,
+        active_plan: dict[str, Any],
     ) -> dict[str, Any]:
-        """Run the S2-01 classifier over this student's own immutable history.
-
-        Only the caller's student_id is ever queried, so the analysis cannot see another
-        student's evidence. Fails closed: any error yields insufficient evidence rather
-        than an unjustified revision.
-        """
+        """Measure lag only in the locked active version; progression remains cumulative."""
         try:
-            rows = self.repo.get_student_historical_progress(conn, student_id)
-            active_plan = self.repo.get_active_study_plan(conn, student_id)
-            planned = None
-            if active_plan:
-                items = active_plan.get("items") or []
-                total = sum(
-                    int(item.get("duration_minutes") or 0) for item in items
-                )
-                if total > 0:
-                    planned = total
+            rows = self.repo.get_plan_progress_evidence(
+                conn, student_id, active_plan["id"], active_plan["revision_no"],
+                active_plan["created_at"],
+            )
+            total = sum(int(item["duration_minutes"]) for item in active_plan["items"])
             return assess_adherence(
-                rows, student_id=student_id, planned_minutes=planned
+                rows, student_id=student_id, planned_minutes=total or None
             )
         except Exception:
             logger.warning(
