@@ -63,6 +63,23 @@ class ContentProvenance:
 
 
 @dataclass(frozen=True)
+class ContentLicense:
+    """Rights grant, independent of the editorial verification of each item."""
+
+    id: UUID
+    name: str
+    rights_statement: str
+    source_reference: str
+    can_process: bool
+    can_display: bool
+    is_active: bool
+    created_by: str
+    updated_by: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
 class GradeTarget:
     """Grade targeting for content (grades 10, 11, 12)."""
 
