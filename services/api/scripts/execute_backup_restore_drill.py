@@ -57,11 +57,7 @@ def create_database(base_dsn: str, dbname: str) -> None:
 
 
 def drop_database(base_dsn: str, dbname: str) -> None:
-    """Drop a drill database, tolerating an already-absent one.
-
-    Cleanup must never mask the drill's real result, so a missing database is ignored
-    while any other failure is reported and re-raised by the caller's finally block.
-    """
+    """Drop a drill-owned database, tolerating an already-absent one."""
     require_test_database(build_db_url(base_dsn, dbname))
     with psycopg.connect(base_dsn, autocommit=True) as conn:
         with conn.cursor() as cur:
@@ -335,11 +331,15 @@ def execute_drill() -> dict:
     source_url = build_db_url(base_dsn, source_db)
     target_url = build_db_url(base_dsn, target_db)
 
-    # Step 1: Create fresh source and target DBs, preserving every existing DB.
-    create_database(base_dsn, source_db)
-    create_database(base_dsn, target_db)
-    temp_dir = tempfile.mkdtemp(prefix="kunkor_backup_drill_")
+    created_databases: list[str] = []
+    temp_dir: str | None = None
+    drill_error: BaseException | None = None
     try:
+        # Track only successful allocations; never drop a pre-existing database.
+        for db_name in (source_db, target_db):
+            create_database(base_dsn, db_name)
+            created_databases.append(db_name)
+        temp_dir = tempfile.mkdtemp(prefix="kunkor_backup_drill_")
 
         # Step 2: Apply migrations on source
         applied_migrations = apply_migrations(source_url)
@@ -411,18 +411,27 @@ def execute_drill() -> dict:
                     assert "append-only" in str(exc).lower()
 
             conn.commit()
+    except BaseException as exc:
+        drill_error = exc
+        raise
     finally:
-        # TASK-HARNESS-DB-CLEANUP: the drill created two uniquely named databases on
-        # every run and never removed them, so each drill leaked a source/target pair.
-        # Cleanup runs on success and on failure alike, and cannot change the result.
-        for leaked in (source_db, target_db):
+        cleanup_errors: list[str] = []
+        for db_name in reversed(created_databases):
             try:
-                drop_database(base_dsn, leaked)
-            except Exception as exc:  # noqa: BLE001 - cleanup must not mask outcome
-                logger.warning(
-                    "Could not drop drill database %s: %s", leaked, type(exc).__name__
-                )
-        shutil.rmtree(temp_dir, ignore_errors=True)
+                drop_database(base_dsn, db_name)
+            except Exception as exc:
+                cleanup_errors.append(f"database {db_name}: {type(exc).__name__}")
+        if temp_dir is not None:
+            try:
+                shutil.rmtree(temp_dir)
+            except Exception as exc:
+                cleanup_errors.append(f"temporary dump directory: {type(exc).__name__}")
+        if cleanup_errors:
+            message = "Backup drill cleanup failed: " + "; ".join(cleanup_errors)
+            if drill_error is None:
+                raise RuntimeError(message)
+            drill_error.add_note(message)
+            logger.warning("%s", message)
 
     return {
         "status": "PASS",
