@@ -1,6 +1,6 @@
 # TASK-S3-01 — Normalized content rights
 
-Local candidate for review, based on `6f06e3091c33f7c6fd6639d204c9af63cab9b8de` on `feat/task-s3-01-content-license`. This is not deployment or Stage 3 closure. PR #7 is independent of this branch.
+Local candidate for review on `feat/task-s3-01-content-license`. The implementation rebased without changes from `60cf83f` to `3d87009de300fa1e53cb3181e05f2055b2a2810d` on `main@f47fb72fe4fceaf84266fa44bb8598e58e3c4756` (after PRs #8 and #7). This is not deployment or Stage 3 closure.
 
 ## D-02 / D-13 contract
 
@@ -18,12 +18,12 @@ The existing shared catalog lock orders grant mutations with plan activation and
 
 ## Verification
 
-Disposable loopback PostgreSQL 16.15 (`postgres:16-alpine`, synthetic fixtures), Python 3.11; external integrations disabled. Compare `pytest --collect-only` with the archived base for test arithmetic; inspect `test_content_licenses.py` for the 16 added cases (CRUD/audit, five route-level denials with valid signed student identities, nullable FK coverage, publication/verification, four flag combinations, payload non-egress, revocation, and preserved data on rejected downgrade).
+Reverified on native PostgreSQL 16.16 in a disposable loopback cluster with Python 3.11, synthetic fixtures, and external integrations disabled. Test IDs collected from the archived main base matched the full run with no removals; exactly 16 cases were added in `test_content_licenses.py` (CRUD/audit, five route-level denials with valid signed student identities, nullable FK coverage, publication/verification, four flag combinations, payload non-egress, revocation, and preserved data on rejected downgrade). The existing D-16 series, both empty-catalog startup cases, and all five D-17 drill-cleanup regressions passed in the same run.
 
 | Gate | Local evidence |
 | --- | --- |
 | Focused license suite | VERIFIED: 16 passed |
-| Full `pytest` on PostgreSQL 16 | VERIFIED: 449 passed, including the backup/restore drill; 433 baseline + 16 additions, no removals |
+| Full `pytest` on PostgreSQL 16.16 | VERIFIED: 460 passed, 0 skipped; 444 baseline + 16 additions, no removals; backup/restore and cleanup included |
 | `make migrate-check` | VERIFIED: 13 up, 13 down, 13 up; no data loss in populated-license refusal test |
 | `make authz-matrix` / `make import-check` | VERIFIED: 52 routes (47 + 5), zero import violations |
 | Ruff / Mypy | VERIFIED: Ruff clean, Mypy 47 source files |
