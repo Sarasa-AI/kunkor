@@ -94,6 +94,23 @@ jobs:
         run: |
           make authz-matrix
 
+      - name: Gate offline consultation scorecard
+        if: ${{ !cancelled() }}
+        working-directory: services/api
+        env:
+          KUNKOR_ENV_FILE: ""
+          NINEROUTER_ENABLED: "false"
+          TELEGRAM_DELIVERY_ENABLED: "false"
+        run: python -m scripts.evaluate_plans --with-api --output "$RUNNER_TEMP/offline-scorecard.json"
+
+      - name: Upload offline consultation scorecard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-consultation-scorecard
+          path: ${{ runner.temp }}/offline-scorecard.json
+          if-no-files-found: error
+
   web-checks:
     name: Web (Lint, Typecheck)
     runs-on: ubuntu-latest

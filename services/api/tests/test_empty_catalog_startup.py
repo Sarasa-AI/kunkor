@@ -72,7 +72,9 @@ def signed_student_credentials(token, user_id):
     return "tma " + urlencode(fields)
 
 
-def test_intake_can_resume_and_wait_for_trusted_content(empty_catalog_database, monkeypatch):
+def test_intake_can_resume_and_wait_for_trusted_content(
+    empty_catalog_database, monkeypatch, offline_observe
+):
     dsn = empty_catalog_database
     assert not any(catalog_counts(dsn).values())
     user_id = 910000000002
@@ -112,6 +114,9 @@ def test_intake_can_resume_and_wait_for_trusted_content(empty_catalog_database, 
         for update_id, text in enumerate(("/start", "دوازدهم", "تجربی"), 1):
             assert answer(client, update_id, text)["status"] == "intake_in_progress"
         missing = answer(client, 4, "")
+        offline_observe("g12_missing_capacity", {
+            "verdict": missing.get("status"), "reason": missing.get("step"),
+        })
         assert (missing["status"], missing["step"]) == ("clarification_required", "capacity")
         draft = saved_intake(client)
         assert draft["current_step"] == "capacity"
@@ -149,6 +154,13 @@ def test_intake_can_resume_and_wait_for_trusted_content(empty_catalog_database, 
         )
         assert response.status_code == 200
         web = response.json()
+        offline_observe("g12_empty_catalog", {
+            "verdict": web.get("status"),
+            "reason": web.get("status"),
+            "bot_verdict": bot.get("status"),
+            "no_plan": "plan" in web and web["plan"] is None,
+            "no_citations": web.get("citations") == [],
+        })
         assert web["status"] == "awaiting_content"
         assert web["plan"] is None and web["citations"] == []
         saved = saved_intake(client)
