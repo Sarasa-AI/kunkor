@@ -96,6 +96,14 @@ def inventory_student_data(
         )
         counts["entitlements"] = cur.fetchone()["c"]
 
+        # Per-student quota counters carry the UUID inside scope_key and have no
+        # foreign key, so they survive a student delete unless erased explicitly.
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM ai_daily_usage WHERE scope_key = %s",
+            (f"student:{student_id}",),
+        )
+        counts["ai_daily_usage"] = cur.fetchone()["c"]
+
     return counts
 
 

@@ -330,15 +330,22 @@ def test_authorized_retention_erasure_execution():
         after_counts = inventory_student_data(conn, student_id)
         assert all(c == 0 for c in after_counts.values())
 
-        # Verify authorization is marked consumed
+        # The authorization ledger entry must not survive as a reusable credential
+        # or as a linkable record of the erased student.
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 "SELECT consumed_at FROM retention_erasure_authorizations WHERE id = %s;",
                 (auth_id,),
             )
-            row = cur.fetchone()
-            assert row is not None
-            assert row["consumed_at"] is not None
+            assert cur.fetchone() is None
+
+        # The audit trail still proves a consumption happened, without identifying who.
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS c FROM audit_events "
+                "WHERE action = 'student.retention_erasure' AND student_id IS NULL;"
+            )
+            assert cur.fetchone()["c"] >= 1
 
         # Verify non-identifying audit receipt exists
         with conn.cursor(row_factory=dict_row) as cur:
@@ -360,7 +367,7 @@ def test_authorized_retention_erasure_execution():
                 meta = json.loads(meta)
             assert meta["retention_policy_days"] == 30
             assert meta["erased_counts"]["students"] == 1
-            assert meta["policy_version"] == "5.0_preimage_sha256"
+            assert meta["policy_version"] == "6.0_erasure_coverage"
 
 
 def test_erasure_preserves_unrelated_students():

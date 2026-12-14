@@ -129,6 +129,10 @@ def grant_entitlement(payload: GrantEntitlementRequest) -> dict[str, Any]:
             is_granted=payload.is_granted,
             valid_to=payload.valid_to,
         )
+        if entitlement is None:
+            # No audit row is written for an unknown subject: the audit trail must
+            # stay append-only, so it can never be corrected afterwards.
+            raise HTTPException(404, "Student not found.")
         OperationsRepository.record_audit_event(
             conn=conn,
             action="entitlement.update",

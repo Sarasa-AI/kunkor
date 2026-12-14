@@ -31,6 +31,13 @@ def reserve_daily_attempt(student_id: UUID | None) -> bool:
         cur.execute("SET LOCAL statement_timeout = '2s'")
         # Global lock serializes both counters across processes, always global first.
         cur.execute("SELECT pg_advisory_xact_lock(110031, 5)")
+        # The identity check must come *after* the lock: erasure holds the same lock
+        # through commit and takes it a second time after deleting counters, so a
+        # waiter that wakes up here observes the deletion and refuses instead of
+        # recreating a counter row for a student that no longer exists.
+        cur.execute("SELECT 1 FROM public.students WHERE id = %s", (student_id,))
+        if cur.fetchone() is None:
+            return False
         cur.execute("SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date AS day")
         day_row = cur.fetchone()
         if day_row is None:

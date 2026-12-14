@@ -80,6 +80,21 @@ jobs:
       - name: Initialize test database
         run: make migrate DATABASE_URL="$TEST_DATABASE_URL"
 
+      - name: Initialize role-isolation database
+        # A second disposable database, so creating and dropping probe roles never
+        # touches the shared test database's objects.
+        run: |
+          set -euo pipefail
+          roles_url="${TEST_DATABASE_URL%/*}/kunkor_roles_test"
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c "DROP DATABASE IF EXISTS kunkor_roles_test" \
+            -c "CREATE DATABASE kunkor_roles_test"
+          make migrate DATABASE_URL="$roles_url"
+          {
+            echo "KUNKOR_ROLE_TEST=1"
+            echo "KUNKOR_ROLE_TEST_DSN=$roles_url"
+          } >> "$GITHUB_ENV"
+
       - name: Run API Tests (including migration round-trip)
         run: make test
 

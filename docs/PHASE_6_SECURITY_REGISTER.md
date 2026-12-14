@@ -1,8 +1,12 @@
 # Phase 6 — Security Follow-Up Register
 
 **Status:** Active  
-**As of:** Commit `9de59a6`  
+**As of:** Commit `c608106` + `TASK-S4-01a` (local candidate, not yet merged)
 **Governing Standard:** ADR-0005, D-11 Principle 4 (Defense-in-Depth)
+
+> **Closure rule.** An item is only `CLOSED` when a committed regression test or a
+> reproducible local command proves it on real PostgreSQL 16. Anything requiring an
+> external party, a live provider, or the production cluster stays `OPEN`.
 
 ---
 
@@ -11,11 +15,12 @@
 | # | Priority | Item | Risk & Rationale | Verification / Remediation Needed | Blocks Synthetic Testing? | Blocks Controlled Pilot? | Blocks Production Release? |
 |---|----------|------|------------------|-----------------------------------|---------------------------|--------------------------|----------------------------|
 | 1 | **P1 (High)** | **Independent External Security Review** | Unknown blind spots in retention privilege boundary, trigger state machine, and transaction binding. Automated tests verify model behavior, not subtle PostgreSQL implementation quirks. | Engage qualified third-party firm for penetration test and formal review of migration 0006 and retention architecture. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
-| 2 | **P2 (Medium)** | **Schema-Qualify Table Reference in Trigger** | `prevent_append_only_mutation` references `retention_erasure_authorizations` without explicit `public.` prefix. Safe due to locked `search_path`, but violates strict defense-in-depth. | Update trigger function to use `public.retention_erasure_authorizations`. Re-run migration round-trip test. | ❌ No | ❌ No | ✅ **Yes** |
-| 3 | **P2 (Medium)** | **Constant-Time Token Comparison** | Preimage hash comparison uses SQL `=` operator instead of constant-time comparison. While SHA-256 output is fixed 64 chars and timing side-channel risk is low, defense-in-depth recommends constant-time comparison. | Assess feasibility of PostgreSQL constant-time string comparison or implement in procedural code. | ❌ No | ❌ No | ⚠️ Recommended |
-| 4 | **P2 (Medium)** | **Concurrent Authorization / Replay Testing** | Two parallel erasure requests for the same student running concurrently could theoretically race on `active_in_transaction_id` before consumption. | Add adversarial test in `test_retention.py`: spawn two concurrent transactions attempting to activate and consume the same authorization record. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
-| 5 | **P2 (Medium)** | **Production Role & Effective Privilege Verification** | `kunkor_operator` role created dynamically if exists. In staging/production, the role may not exist or may have excessive grants. Non-superuser execution not proven in production PG. | Write deployment validation script that inspects `pg_roles`, `pg_shdescription`, and effective table privileges for `kunkor` and `kunkor_operator` roles in target environment. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
+| 2 | **P2 (Medium)** | **Schema-Qualify Table Reference in Trigger** | `prevent_append_only_mutation` referenced `retention_erasure_authorizations` without an explicit `public.` prefix. Safe due to locked `search_path`, but violated strict defense-in-depth. | **CLOSED** in `0014_erasure_coverage`: every relation reference in all five trigger functions and the erasure function is schema-qualified. Round-trip proven by `migrate-check` (14 migrations up/down/up). | ❌ No | ❌ No | ✅ **Yes** |
+| 3 | **P2 (Medium)** | **Constant-Time Token Comparison** | Preimage hash comparison used the SQL `=` operator instead of a constant-time comparison. | **CLOSED** in `0014_erasure_coverage`: `public.retention_digest_matches(bytea, bytea)` accumulates the full 32-byte XOR difference with no early exit; the erasure function compares through it. `test_retention_digest_matches_is_constant_time_semantics` asserts all 32 single-bit differences are detected. | ❌ No | ❌ No | ⚠️ Recommended |
+| 4 | **P2 (Medium)** | **Concurrent Authorization / Replay Testing** | Two parallel erasure requests for one student could race on `active_in_transaction_id` before consumption. | **CLOSED** for the offline-verifiable cases in `tests/test_concurrency_and_replay.py`: concurrent erasure yields exactly one winner, a consumed token cannot be replayed, concurrent idempotency keys yield one winner, and quota contention never exceeds its cap or resurrects a counter for an erased identity. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
+| 5 | **P2 (Medium)** | **Production Role & Effective Privilege Verification** | In staging/production the role may not exist, or may hold excessive grants; non-superuser execution was not proven. | **PARTIAL.** `scripts/runtime_roles.sql` now fails closed unless two fresh unprivileged roles exist, and `tests/test_runtime_role_isolation.py` proves on isolated PG16 that the runtime role succeeds on the real write paths and is denied superuser, DDL, `DELETE`, audit mutation, and the erasure boundary, while the operator can file an authorization and execute one erasure. **Still OPEN:** verification against the *actual* production cluster and its role catalogue. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
 | 6 | **P3 (Low)** | **Formal Threat Model (STRIDE/LINDDUN)** | Architecture references security principles (D-11) and ADRs, but lacks structured threat model documenting assets, threat actors, attack vectors, and mitigations. | Produce formal threat model document for consultation, planning, and retention subsystems using STRIDE/LINDDUN methodology. | ❌ No | ❌ No | ⚠️ Recommended |
+| 7 | **P1 (High)** | **Incomplete Student Erasure Coverage** | Student erasure did not clear `ai_daily_usage.scope_key = 'student:<uuid>'`, which has no foreign key and therefore survived as a durable per-student pseudo-identifier. Transport deduplication markers (`student_id IS NULL`) could also retain the subject UUID and message text in `response_body`. Separately, audit redaction could never succeed, so erasing any student that owned a `student.identity.created` event raised `42501` and rolled back. | **CLOSED** in `0014_erasure_coverage`: the erasure function deletes the per-student quota counter, scrubs subject references out of transport dedup payloads while keeping the markers, and the append-only guard now permits the sanctioned audit redaction and student-linked history removal inside the authorized transaction. `tests/test_erasure_coverage.py` asserts a zero-row result for the complete inventory. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
 
 ---
 
@@ -28,48 +33,30 @@
 - **Remediation:** Scope third-party engagement: (1) privilege boundary testing, (2) transaction isolation and race conditions, (3) SQL injection vectors via GUC or dynamic SQL, (4) backup/restore integrity.
 - **Gate Impact:** Does not block synthetic tests. Recommended before pilot. **Blocks production release.**
 
-### Item 2: Schema-Qualify Table Reference in Trigger
+### Item 2: Schema-Qualify Table Reference in Trigger — **CLOSED**
 - **Priority:** P2 (Medium)
-- **Component:** `services/api/migrations/0006_retention_policy.up.sql::prevent_append_only_mutation`
-- **Current Code:**
-  ```sql
-  SELECT 1 FROM retention_erasure_authorizations ...
-  ```
-- **Desired Code:**
-  ```sql
-  SELECT 1 FROM public.retention_erasure_authorizations ...
-  ```
-- **Risk:** If `search_path` is somehow manipulated prior to trigger execution, an attacker could shadow the table. `SET search_path = pg_catalog, public, pg_temp` mitigates this, but explicit qualification eliminates reliance on search_path precedence.
-- **Gate Impact:** Does not block synthetic tests or pilot. **Blocks production release.**
+- **Component:** `services/api/migrations/0014_erasure_coverage.up.sql`
+- **Resolution:** `prevent_append_only_mutation`, `prevent_retention_auth_tampering`, `prevent_study_plan_rewrite`, `prevent_study_plan_item_rewrite` and `execute_student_retention_erasure` now reference every relation as `public.<name>`, so no lookup depends on `search_path` precedence. Applied migrations `0006` and `0012` were left byte-identical.
+- **Proof:** `make migrate-check` — 14 migrations, full `up -> down -> up` symmetry.
 
-### Item 3: Constant-Time Token Comparison
+### Item 3: Constant-Time Token Comparison — **CLOSED**
 - **Priority:** P2 (Medium)
-- **Component:** `services/api/migrations/0006_retention_policy.up.sql::execute_student_retention_erasure`
-- **Current Code:**
-  ```sql
-  WHERE raw_token_hash = v_computed_hash
-  ```
-- **Risk:** Standard string comparison may short-circuit on first differing byte. For 64-character SHA-256 hex strings, network jitter typically dwarfs the timing difference, making practical exploitation over network connections extremely difficult. However, local or low-latency attacks might theoretically measure differences.
-- **Remediation:** Evaluate PostgreSQL `digest()` / `crypt()` constant-time comparison or accept risk with documented rationale.
-- **Gate Impact:** Recommended before production; does not block pilot.
+- **Component:** `0014_erasure_coverage.up.sql::public.retention_digest_matches`
+- **Resolution:** the stored hex commitment is decoded and compared through a fixed 32-iteration XOR accumulator with no early exit, instead of the SQL `=` operator. Non-32-byte input fails closed.
+- **Proof:** `test_retention_digest_matches_is_constant_time_semantics` asserts equality, inequality, wrong-length rejection, and that each of the 32 individual bit differences is detected.
 
-### Item 4: Concurrent Authorization / Replay Testing
+### Item 4: Concurrent Authorization / Replay Testing — **CLOSED (offline-verifiable scope)**
 - **Priority:** P2 (Medium)
-- **Component:** `tests/test_retention.py`
-- **Risk:** Tampering trigger state machine handles `NULL → txid` and `txid → NULL`, but behavior under concurrent conflicting transactions (e.g., READ COMMITTED vs REPEATABLE READ) has not been verified via automated test.
-- **Remediation:** Add `test_concurrent_erasure_authorization_race` using `threading` or `asyncio` with separate database connections attempting simultaneous activation.
-- **Gate Impact:** Recommended before pilot. **Blocks production release.**
+- **Component:** `tests/test_concurrency_and_replay.py`
+- **Resolution:** deterministic races driven by `threading.Barrier` and explicit locks rather than sleeps. Covered: two concurrent erasures of one student produce exactly one winner; a consumed token cannot be replayed; concurrent identical idempotency keys produce exactly one winner and losing racers never overwrite the winner's hash; quota contention stops exactly at the cap; and a reservation racing an erasure never resurrects the student's counter row.
+- **Residual:** adversarial testing against the deployed cluster's connection pool remains part of the external review (Item 1).
 
-### Item 5: Production Role & Effective Privilege Verification
+### Item 5: Production Role & Effective Privilege Verification — **PARTIAL**
 - **Priority:** P2 (Medium)
-- **Component:** Deployment scripts / CI/CD pipeline
-- **Risk:** Migration uses conditional grant: `IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kunkor_operator')`. If the role is never created, the grants are silently skipped, leaving the function unexecutable by operators. If created with superuser privileges, the boundary is invalidated.
-- **Remediation:** Create `scripts/verify_production_roles.py` that asserts:
-  1. `kunkor` application role exists and has NO execute permission on `execute_student_retention_erasure`
-  2. `kunkor` application role has NO permissions on `retention_erasure_authorizations`
-  3. `kunkor_operator` exists, is NOT a superuser, and HAS execute permission
-  4. Neither role can bypass append-only triggers
-- **Gate Impact:** Recommended before pilot. **Blocks production release.**
+- **Component:** `services/api/scripts/runtime_roles.sql`, `tests/test_runtime_role_isolation.py`
+- **Resolution:** the provisioning script now raises unless both `kunkor_runtime` and `kunkor_operator` exist as fresh roles that are non-superuser, cannot create databases/roles, cannot replicate, cannot bypass RLS, own nothing in the database, and belong to no other role. Grants are then least-privilege: the runtime role receives no `DELETE` anywhere and no `UPDATE` on append-only history; the operator may only `INSERT` an authorization and `SELECT` its id.
+- **Proof on isolated PG16:** the runtime role completes the real application write paths and is denied superuser, DDL, `DELETE`, audit mutation, ledger reads, and the erasure function. The operator files an authorization, is denied ledger `UPDATE`/`DELETE`, and can execute a real erasure to completion without superuser.
+- **Still OPEN:** inspection of the actual production cluster's role catalogue and effective privileges.
 
 ### Item 6: Formal Threat Model
 - **Priority:** P3 (Low)
@@ -90,9 +77,21 @@
 
 | Item | Status | Assigned To | Target Date | Resolution |
 |------|--------|-------------|-------------|------------|
-| 1. External Security Review | Not Started | Product Owner / Security Firm | TBD | |
-| 2. Schema-Qualify Trigger Ref | Ready for Dev | Engineering | Next Sprint | |
-| 3. Constant-Time Comparison | Evaluated | Engineering | Next Sprint | Documented as low risk; procedural fix if needed |
-| 4. Concurrent Replay Test | Ready for Dev | Engineering | Next Sprint | Test case specified |
-| 5. Role Verification Script | Ready for Dev | DevOps / Engineering | Next Sprint | Script specification drafted |
-| 6. Formal Threat Model | Not Started | Security Lead | Phase 8 | |
+| 1. External Security Review | **OPEN** — Not Started | Product Owner / Security Firm | TBD | No third-party engagement has occurred |
+| 2. Schema-Qualify Trigger Ref | **CLOSED** (`0014_erasure_coverage`) | Engineering | — | All trigger bodies fully schema-qualified; `migrate-check` 14/14 |
+| 3. Constant-Time Comparison | **CLOSED** (`0014_erasure_coverage`) | Engineering | — | `retention_digest_matches` XOR accumulator; bit-difference test |
+| 4. Concurrent Replay Test | **CLOSED** (offline scope) | Engineering | — | `tests/test_concurrency_and_replay.py` (7 regressions) |
+| 5. Role Verification | **PARTIAL** | DevOps / Engineering | Next Sprint | Proven on isolated PG16; production cluster inspection **OPEN** |
+| 6. Formal Threat Model | **OPEN** — Not Started | Security Lead | Phase 8 | Authored by a human security owner |
+| 7. Student Erasure Coverage | **CLOSED** (`0014_erasure_coverage`) | Engineering | — | `scope_key`, dedup payload, audit redaction; zero-row proof |
+
+### Item 7: Incomplete Student Erasure Coverage — **CLOSED**
+- **Priority:** P1 (High)
+- **Component:** `0014_erasure_coverage.up.sql::execute_student_retention_erasure`, `tests/test_erasure_coverage.py`
+- **Defects found:**
+  1. `ai_daily_usage.scope_key = 'student:<uuid>'` has no foreign key and was never deleted, so a durable per-student pseudo-identifier outlived erasure.
+  2. Transport deduplication markers are keyed with `student_id IS NULL` and could keep the subject UUID and message text inside `response_body`.
+  3. Audit redaction was unreachable: the append-only guard raised on every `UPDATE`, so erasing any student that owned a `student.identity.created` event aborted with `42501`. Student history on `study_plans` / `study_plan_items` could not be removed for the same reason.
+  4. `study_plan_items` was pruned through a join on the plan rather than on the item's own `student_id`.
+- **Resolution:** the erasure now removes the per-student quota counter, scrubs subject references from transport dedup payloads while preserving the marker rows, and the guard permits exactly two sanctioned mutations inside an authorized transaction: redaction of `audit_events` subject columns, and deletion of student-owned append-only history. The revoke-then-grant on `retention_erasure_authorizations` was replaced with a delete inside the erasure transaction, so no reusable credential or linkable ledger row survives.
+- **Proof:** `tests/test_erasure_coverage.py` asserts a zero count across the full 14-probe inventory after erasure, that global aggregates and other students are untouched, that the receipt keeps its non-identifying envelope, that an unauthorized caller reaches none of it, and that a rolled-back erasure leaves the counter intact.
