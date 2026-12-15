@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from app.ai.orchestration import PlanningOrchestrator
 from app.core.config import settings
 from app.core.db import get_db_connection
+from app.core.field_encryption import decrypt_field, encrypt_field
 from app.main import app
 from app.modules.consultation.repository import ConsultationRepository
 
@@ -82,20 +83,23 @@ def clean_db(monkeypatch):
 @pytest.fixture
 def test_student():
     """Create a persistent test student in the database."""
+    student_id = uuid.uuid4()
     with get_db_connection(test=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO students (
-                    telegram_chat_id, telegram_user_id, telegram_username, first_name
-                )
-                VALUES (888123456, 888123456, 'web_student', 'سارا')
-                RETURNING id;
-                """
-            )
-            student_id = cur.fetchone()["id"]
-            conn.commit()
-            return uuid.UUID(str(student_id))
+        conn.execute(
+            """
+            INSERT INTO students (
+                id, telegram_chat_id, telegram_user_id,
+                telegram_username_enc, first_name_enc
+            ) VALUES (%s, 888123456, 888123456, %s, %s)
+            """,
+            (
+                student_id,
+                encrypt_field("students", "telegram_username", student_id, "web_student"),
+                encrypt_field("students", "first_name", student_id, "سارا"),
+            ),
+        )
+        conn.commit()
+    return student_id
 
 
 @pytest.fixture
@@ -240,11 +244,14 @@ def test_web_intake_and_active_plan_lifecycle(test_student):
     assert data["student_id"] == str(test_student)
     assert "raw_proposal" not in data["plan"]
     with get_db_connection(test=True) as conn:
-        decision = conn.execute(
-            "SELECT raw_proposal->'orchestration' AS decision FROM study_plans "
+        row = conn.execute(
+            "SELECT id, raw_proposal_enc FROM study_plans "
             "WHERE id = %s AND student_id = %s",
             (data["plan_id"], test_student),
-        ).fetchone()["decision"]
+        ).fetchone()
+        proposal = decrypt_field("study_plans", "raw_proposal", row["id"],
+                                 row["raw_proposal_enc"])
+        decision = proposal["orchestration"]
     assert decision["version"] == 1
     assert decision["outcomes"][decision["selected"]] == "validated"
 
@@ -480,15 +487,19 @@ def test_web_revision_window_and_v1_v2_v3_history(
             assert diff["trigger_reason"] == "lag_remediation"
             assert diff["removed"] == [previous["items"][0]["resource_version_id"]]
             events = conn.execute(
-                "SELECT payload FROM outbox_events WHERE student_id = %s AND aggregate_id = %s "
+                "SELECT id, payload_enc FROM outbox_events "
+                "WHERE student_id = %s AND aggregate_id = %s "
                 "AND event_type = 'STUDY_PLAN_REVISION_REQUESTED'",
                 (test_student, str(current["id"])),
             ).fetchall()
             assert len(events) == 1
-            assert events[0]["payload"]["structural_diff"] == diff
+            event = events[0]
+            payload = decrypt_field("outbox_events", "payload", event["id"],
+                                    event["payload_enc"])
+            assert payload["structural_diff"] == diff
             source = next(row for row in logs if str(row["id"]) == result["progress_id"])
             assert source["plan_id"] == previous["id"]
-            assert str(source["id"]) == events[0]["payload"]["progress_id"]
+            assert str(source["id"]) == payload["progress_id"]
 
 
 def test_web_progress_validation_errors(test_student, complete_intake_payload):

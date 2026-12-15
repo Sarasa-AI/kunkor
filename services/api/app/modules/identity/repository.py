@@ -6,10 +6,31 @@ Handles PostgreSQL persistence for student profiles, guardian consent, and stude
 import json
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+
+from app.core.field_encryption import encrypt_field, legacy_columns, restore_fields
+
+_STUDENT_NAMES = ("telegram_username", "first_name")
+_LOCK_STUDENT_ID = """
+    SELECT id FROM students
+    WHERE telegram_chat_id = %s AND telegram_user_id = %s
+    FOR NO KEY UPDATE;
+"""
+
+
+def _student_name_columns(conn: psycopg.Connection[Any]) -> str:
+    # SQL fragments are fixed; only their presence depends on the schema.
+    columns = "telegram_username_enc, first_name_enc"
+    if legacy_columns(conn, "students"):
+        columns += (
+            ", CASE WHEN telegram_username_enc IS NULL THEN telegram_username END"
+            " AS telegram_username"
+            ", CASE WHEN first_name_enc IS NULL THEN first_name END AS first_name"
+        )
+    return columns
 
 
 class IdentityRepository:
@@ -31,49 +52,71 @@ class IdentityRepository:
             or telegram_chat_id != telegram_user_id
         ):
             raise ValueError("Invalid private Telegram identity")
+        identity = (telegram_chat_id, telegram_user_id)
+        names = (telegram_username, first_name)
+        # Ciphertext columns no longer enforce the former text type and size limit.
+        if any(
+            name is not None and (not isinstance(name, str) or len(name) > 100 or "\x00" in name)
+            for name in names
+        ):
+            raise ValueError("Invalid Telegram identity metadata")
+        writes_legacy = legacy_columns(conn, "students")
         with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """
-                WITH created AS (INSERT INTO students (
-                    telegram_chat_id, telegram_user_id, telegram_username, first_name
-                )
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (telegram_chat_id) DO NOTHING
-                RETURNING id), audited AS (
-                    INSERT INTO audit_events
-                        (student_id, action, resource_type, resource_id, metadata)
-                    SELECT id, 'student.identity.created', 'student', id::text, '{}'::jsonb
-                    FROM created RETURNING id
-                ) SELECT id FROM created;
-                """,
-                (telegram_chat_id, telegram_user_id, telegram_username, first_name),
-            )
-            row = cur.fetchone()
-            if row is not None:
-                return UUID(str(row["id"]))
-            cur.execute(
-                """
-                UPDATE students
-                SET updated_at = NOW(),
-                    telegram_username = COALESCE(%s, telegram_username),
-                    first_name = COALESCE(%s, first_name)
-                WHERE telegram_chat_id = %s AND telegram_user_id = %s
-                RETURNING id;
-                """,
-                (telegram_username, first_name, telegram_chat_id, telegram_user_id),
-            )
+            cur.execute(_LOCK_STUDENT_ID, identity)
             row = cur.fetchone()
             if row is None:
-                raise ValueError("Telegram identity mapping conflict")
-            student_id = UUID(str(row["id"]))
-            fields = [
-                name
-                for name, value in (
-                    ("telegram_username", telegram_username),
-                    ("first_name", first_name),
+                new_id = uuid4()
+                encrypted = tuple(
+                    encrypt_field("students", field, new_id, value)
+                    for field, value in zip(_STUDENT_NAMES, names)
                 )
-                if value is not None
-            ]
+                legacy_names = ", telegram_username, first_name" if writes_legacy else ""
+                legacy_values = ", %s, %s" if writes_legacy else ""
+                # Either Telegram identifier's unique index can detect a racing insert.
+                cur.execute(
+                    f"""
+                    WITH created AS (INSERT INTO students (
+                        id, telegram_chat_id, telegram_user_id,
+                        telegram_username_enc, first_name_enc{legacy_names}
+                    )
+                    VALUES (%s, %s, %s, %s, %s{legacy_values})
+                    ON CONFLICT DO NOTHING
+                    RETURNING id), audited AS (
+                        INSERT INTO audit_events
+                            (student_id, action, resource_type, resource_id, metadata)
+                        SELECT id, 'student.identity.created', 'student', id::text, '{{}}'::jsonb
+                        FROM created RETURNING id
+                    ) SELECT id FROM created;
+                    """,
+                    (new_id, *identity, *encrypted, *(names if writes_legacy else ())),
+                )
+                created = cur.fetchone()
+                if created is not None:
+                    return UUID(str(created["id"]))
+
+                # An insert that loses the race must bind ciphertext to the winning row ID.
+                # Resolve both Telegram identifiers before changing anything.
+                cur.execute(_LOCK_STUDENT_ID, identity)
+                row = cur.fetchone()
+                if row is None:
+                    raise ValueError("Telegram identity mapping conflict")
+
+            student_id = UUID(str(row["id"]))
+            assignments = ["updated_at = NOW()"]
+            params: list[Any] = []
+            fields = []
+            for field, value in zip(_STUDENT_NAMES, names):
+                if value is not None:
+                    fields.append(field)
+                    assignments.append(f"{field}_enc = %s")
+                    params.append(encrypt_field("students", field, student_id, value))
+                    if writes_legacy:
+                        assignments.append(f"{field} = %s")
+                        params.append(value)
+            cur.execute(
+                f"UPDATE students SET {', '.join(assignments)} WHERE id = %s;",
+                (*params, student_id),
+            )
             if fields:
                 IdentityRepository.record_audit_event(
                     conn,
@@ -90,21 +133,20 @@ class IdentityRepository:
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> Optional[dict[str, Any]]:
-        """Get student basic profile by ID."""
+        """Get the basic profile by an already-authorized student ID."""
+        name_columns = _student_name_columns(conn)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, telegram_chat_id, telegram_user_id, telegram_username,
-                       first_name, created_at, updated_at
+                f"""
+                SELECT id, telegram_chat_id, telegram_user_id, {name_columns},
+                       created_at, updated_at
                 FROM students
                 WHERE id = %s;
                 """,
                 (student_id,),
             )
             row = cur.fetchone()
-            if not row:
-                return None
-            return dict(row)
+            return restore_fields(row, "students", *_STUDENT_NAMES) if row else None
 
     @staticmethod
     def get_student_by_telegram_id(
@@ -180,20 +222,19 @@ class IdentityRepository:
         student_id: UUID,
     ) -> Optional[dict[str, Any]]:
         """Get full student profile including grade, track, and consent."""
+        name_columns = _student_name_columns(conn)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, telegram_chat_id, telegram_user_id, telegram_username,
-                       first_name, grade, track, guardian_consent, created_at, updated_at
+                f"""
+                SELECT id, telegram_chat_id, telegram_user_id, {name_columns},
+                       grade, track, guardian_consent, created_at, updated_at
                 FROM students
                 WHERE id = %s;
                 """,
                 (student_id,),
             )
             row = cur.fetchone()
-            if not row:
-                return None
-            return dict(row)
+            return restore_fields(row, "students", *_STUDENT_NAMES) if row else None
 
     @staticmethod
     def get_student_context(
@@ -205,12 +246,13 @@ class IdentityRepository:
         Returns a read-model combining profile, latest intake slots, active plan summary,
         and progress history summary.
         """
+        name_columns = _student_name_columns(conn)
         with conn.cursor(row_factory=dict_row) as cur:
             # 1. Student profile
             cur.execute(
-                """
-                SELECT id, telegram_chat_id, telegram_user_id, telegram_username,
-                       first_name, grade, track, guardian_consent, created_at
+                f"""
+                SELECT id, telegram_chat_id, telegram_user_id, {name_columns},
+                       grade, track, guardian_consent, created_at
                 FROM students
                 WHERE id = %s;
                 """,
@@ -219,12 +261,17 @@ class IdentityRepository:
             student = cur.fetchone()
             if not student:
                 return None
-            student = dict(student)
+            restore_fields(student, "students", *_STUDENT_NAMES)
 
             # 2. Latest intake session
+            legacy_slots = (
+                ", CASE WHEN slots_enc IS NULL THEN slots END AS slots"
+                if legacy_columns(conn, "intake_sessions") else ""
+            )
             cur.execute(
-                """
-                SELECT id, current_step, slots, is_completed, created_at, updated_at
+                f"""
+                SELECT id, current_step, slots_enc{legacy_slots},
+                       is_completed, created_at, updated_at
                 FROM intake_sessions
                 WHERE student_id = %s
                 ORDER BY created_at DESC
@@ -234,17 +281,20 @@ class IdentityRepository:
             )
             intake = cur.fetchone()
             if intake:
-                intake = dict(intake)
+                restore_fields(intake, "intake_sessions", "slots")
                 if isinstance(intake.get("slots"), str):
                     intake["slots"] = json.loads(intake["slots"])
-            else:
-                intake = None
 
-            # 3. Active study plan
+            # 3. Active study plan. The student-safe view never uses raw_proposal.
+            legacy_plan_slots = (
+                ", CASE WHEN intake_slots_enc IS NULL THEN intake_slots END AS intake_slots"
+                if legacy_columns(conn, "study_plans") else ""
+            )
             cur.execute(
-                """
+                f"""
                 SELECT id, student_id, revision_no, stage_code, status,
-                       engine_version, rule_set_version, raw_proposal, intake_slots, created_at
+                       engine_version, rule_set_version, intake_slots_enc{legacy_plan_slots},
+                       created_at
                 FROM study_plans
                 WHERE student_id = %s AND status = 'active'
                 ORDER BY revision_no DESC
@@ -254,7 +304,7 @@ class IdentityRepository:
             )
             plan = cur.fetchone()
             if plan:
-                plan = dict(plan)
+                restore_fields(plan, "study_plans", "intake_slots")
                 cur.execute(
                     """
                     SELECT id, plan_id, student_id, item_order, resource_version_id,
@@ -337,11 +387,12 @@ class IdentityRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        """List students with basic info."""
+        """List students with basic info for an already-authorized administrator."""
+        name_columns = _student_name_columns(conn)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, telegram_chat_id, telegram_username, first_name,
+                f"""
+                SELECT id, telegram_chat_id, {name_columns},
                        grade, track, guardian_consent, created_at, updated_at
                 FROM students
                 ORDER BY created_at DESC
@@ -349,4 +400,4 @@ class IdentityRepository:
                 """,
                 (limit, offset),
             )
-            return [dict(r) for r in cur.fetchall()]
+            return [restore_fields(row, "students", *_STUDENT_NAMES) for row in cur.fetchall()]

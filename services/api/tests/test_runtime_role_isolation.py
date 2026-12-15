@@ -21,6 +21,8 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
+from app.core.field_encryption import encrypt_field
+
 REPO_API_DIR = Path(__file__).resolve().parents[1]
 RUNTIME_ROLES_SQL = REPO_API_DIR / "scripts" / "runtime_roles.sql"
 
@@ -166,11 +168,19 @@ def test_runtime_role_succeeds_on_application_write_paths(provisioned_roles):
         "metadata) VALUES (%s, 'student.identity.created', 'student', %s, '{}'::jsonb)",
         (student, str(student)),
     )
-    _as(runtime, "INSERT INTO public.intake_sessions (student_id) VALUES (%s)", (student,))
+    intake_id = uuid4()
     _as(
         runtime,
-        "INSERT INTO public.study_plans (student_id, stage_code) VALUES (%s, 'konkur')",
-        (student,),
+        "INSERT INTO public.intake_sessions (id, student_id, slots_enc) VALUES (%s, %s, %s)",
+        (intake_id, student, encrypt_field("intake_sessions", "slots", intake_id, {})),
+    )
+    plan_id = uuid4()
+    _as(
+        runtime,
+        "INSERT INTO public.study_plans (id, student_id, stage_code, intake_slots_enc, "
+        "raw_proposal_enc) VALUES (%s, %s, 'konkur', %s, %s)",
+        (plan_id, student, encrypt_field("study_plans", "intake_slots", plan_id, {}),
+         encrypt_field("study_plans", "raw_proposal", plan_id, {})),
     )
     _as(
         runtime,
@@ -209,6 +219,8 @@ def test_runtime_role_cannot_delete_or_mutate_unauthorized_tables(provisioned_ro
         "UPDATE public.audit_events SET action = 'forged'",
         "DELETE FROM public.daily_progress_logs",
         "UPDATE public.daily_progress_logs SET duration_spent_minutes = 0",
+        "UPDATE public.daily_progress_logs SET student_notes_enc = student_notes_enc",
+        "UPDATE public.study_plans SET raw_proposal_enc = raw_proposal_enc",
     ):
         assert _as_error(runtime, statement).sqlstate == "42501", statement
 

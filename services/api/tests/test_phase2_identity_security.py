@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.db import get_connection_string, get_db_connection
+from app.core.field_encryption import encrypt_field
 from app.main import app
 
 pytestmark = pytest.mark.usefixtures("synthetic_planner_catalog")
@@ -104,41 +105,45 @@ def clean_db(monkeypatch):
 @pytest.fixture
 def student_a():
     """Create student A in database."""
+    student_id = uuid.uuid4()
     with get_db_connection(test=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO students (
-                    telegram_chat_id, telegram_user_id, telegram_username, first_name
-                )
-                VALUES (%s, %s, 'student_a', 'دانش‌آموز الف')
-                RETURNING id;
-                """,
-                (STUDENT_A_CHAT_ID, STUDENT_A_USER_ID),
-            )
-            student_id = cur.fetchone()["id"]
-            conn.commit()
-            return uuid.UUID(str(student_id))
+        conn.execute(
+            """
+            INSERT INTO students (
+                id, telegram_chat_id, telegram_user_id,
+                telegram_username_enc, first_name_enc
+            ) VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                student_id, STUDENT_A_CHAT_ID, STUDENT_A_USER_ID,
+                encrypt_field("students", "telegram_username", student_id, "student_a"),
+                encrypt_field("students", "first_name", student_id, "دانش‌آموز الف"),
+            ),
+        )
+        conn.commit()
+    return student_id
 
 
 @pytest.fixture
 def student_b():
     """Create student B in database."""
+    student_id = uuid.uuid4()
     with get_db_connection(test=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO students (
-                    telegram_chat_id, telegram_user_id, telegram_username, first_name
-                )
-                VALUES (%s, %s, 'student_b', 'دانش‌آموز ب')
-                RETURNING id;
-                """,
-                (STUDENT_B_CHAT_ID, STUDENT_B_USER_ID),
-            )
-            student_id = cur.fetchone()["id"]
-            conn.commit()
-            return uuid.UUID(str(student_id))
+        conn.execute(
+            """
+            INSERT INTO students (
+                id, telegram_chat_id, telegram_user_id,
+                telegram_username_enc, first_name_enc
+            ) VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                student_id, STUDENT_B_CHAT_ID, STUDENT_B_USER_ID,
+                encrypt_field("students", "telegram_username", student_id, "student_b"),
+                encrypt_field("students", "first_name", student_id, "دانش‌آموز ب"),
+            ),
+        )
+        conn.commit()
+    return student_id
 
 
 @pytest.fixture

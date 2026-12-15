@@ -1,4 +1,5 @@
 import os
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -6,6 +7,7 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.core.field_encryption import encrypt_field
 from app.main import app
 from scripts.check_authz_matrix import has_valid_authz
 
@@ -152,19 +154,18 @@ def test_sec_05_authz_checker_rejects_marker_without_dependency():
 
 
 def test_outbox_worker_increments_retry_on_failure(monkeypatch):
+    event_id = uuid4()
     with psycopg.connect(TEST_DB_URL) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO outbox_events (
-                    event_type, aggregate_type, aggregate_id, payload, retry_count
+                    id, event_type, aggregate_type, aggregate_id, payload_enc, retry_count
                 )
-                VALUES (%s, %s, %s, %s, 0)
-                RETURNING id;
+                VALUES (%s, 'test.failure', 'test', 't-fail', %s, 0);
                 """,
-                ("test.failure", "test", "t-fail", '{"data": "bad"}'),
+                (event_id, encrypt_field("outbox_events", "payload", event_id, {"data": "bad"})),
             )
-            event_id = cur.fetchone()[0]
         conn.commit()
 
     import app.workers.outbox_worker as ow

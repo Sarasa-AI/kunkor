@@ -7,13 +7,41 @@ idempotency deduplication, and outbox event enqueueing.
 import json
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import HTTPException
+from psycopg import sql
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
+from app.core.field_encryption import encrypt_field, legacy_columns, restore_fields
 from app.schemas.planning import split_study_sessions
+
+_INTAKE_COLUMNS = sql.SQL(
+    "id, student_id, current_step, is_completed, created_at, updated_at, slots_enc"
+)
+_PLAN_COLUMNS = sql.SQL(
+    "id, student_id, revision_no, stage_code, status, engine_version, rule_set_version, "
+    "created_at, raw_proposal_enc, intake_slots_enc"
+)
+
+
+def _intake_columns(legacy: bool) -> sql.Composed:
+    return _INTAKE_COLUMNS + sql.SQL(", slots" if legacy else "")
+
+
+def _plan_columns(conn: psycopg.Connection[Any]) -> sql.Composed:
+    return _PLAN_COLUMNS + sql.SQL(
+        ", raw_proposal, intake_slots" if legacy_columns(conn, "study_plans") else ""
+    )
+
+
+def _restore_intake_session(row: dict[str, Any]) -> dict[str, Any]:
+    session = restore_fields(row, "intake_sessions", "slots")
+    if isinstance(session["slots"], str):
+        session["slots"] = json.loads(session["slots"])
+    return session
 
 
 class ConsultationRepository:
@@ -38,24 +66,21 @@ class ConsultationRepository:
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> Optional[dict[str, Any]]:
+        columns = _intake_columns(legacy_columns(conn, "intake_sessions"))
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, student_id, current_step, slots, is_completed, created_at, updated_at
-                FROM intake_sessions
-                WHERE student_id = %s AND is_completed = FALSE
-                ORDER BY created_at DESC
-                LIMIT 1;
-                """,
+                sql.SQL(
+                    """
+                    SELECT {} FROM intake_sessions
+                    WHERE student_id = %s AND is_completed = FALSE
+                    ORDER BY created_at DESC
+                    LIMIT 1;
+                    """
+                ).format(columns),
                 (student_id,),
             )
             row = cur.fetchone()
-            if not row:
-                return None
-            session = dict(row)
-            if isinstance(session.get("slots"), str):
-                session["slots"] = json.loads(session["slots"])
-            return session
+            return _restore_intake_session(row) if row else None
 
     @staticmethod
     def create_intake_session(
@@ -63,6 +88,10 @@ class ConsultationRepository:
         student_id: UUID,
     ) -> dict[str, Any]:
         ConsultationRepository.lock_student(conn, student_id)
+        legacy = legacy_columns(conn, "intake_sessions")
+        session_id = uuid4()
+        slots: dict[str, Any] = {}
+        slots_enc = encrypt_field("intake_sessions", "slots", session_id, slots)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 "UPDATE intake_sessions SET is_completed = TRUE "
@@ -70,19 +99,22 @@ class ConsultationRepository:
                 (student_id,),
             )
             cur.execute(
-                """
-                INSERT INTO intake_sessions (student_id, current_step, slots)
-                VALUES (%s, 'stage', '{}'::jsonb)
-                RETURNING id, student_id, current_step, slots, is_completed, created_at, updated_at;
-                """,
-                (student_id,),
+                sql.SQL(
+                    """
+                    INSERT INTO intake_sessions (id, student_id, current_step, slots_enc{})
+                    VALUES (%s, %s, 'stage', %s{})
+                    RETURNING {};
+                    """
+                ).format(
+                    sql.SQL(", slots" if legacy else ""),
+                    sql.SQL(", %s" if legacy else ""),
+                    _intake_columns(legacy),
+                ),
+                (session_id, student_id, slots_enc) + ((Jsonb(slots),) if legacy else ()),
             )
             row = cur.fetchone()
             assert row is not None
-            session = dict(row)
-            if isinstance(session.get("slots"), str):
-                session["slots"] = json.loads(session["slots"])
-            return session
+            return _restore_intake_session(row)
 
     @staticmethod
     def update_intake_session(
@@ -94,17 +126,20 @@ class ConsultationRepository:
         *,
         student_id: UUID,
     ) -> None:
+        legacy = legacy_columns(conn, "intake_sessions")
+        slots_enc = encrypt_field("intake_sessions", "slots", session_id, slots)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                UPDATE intake_sessions
-                SET current_step = %s,
-                    slots = %s::jsonb,
-                    is_completed = %s,
-                    updated_at = NOW()
-                WHERE id = %s AND student_id = %s;
-                """,
-                (current_step, json.dumps(slots), is_completed, session_id, student_id),
+                sql.SQL(
+                    """
+                    UPDATE intake_sessions
+                    SET current_step = %s, slots_enc = %s{}, is_completed = %s, updated_at = NOW()
+                    WHERE id = %s AND student_id = %s;
+                    """
+                ).format(sql.SQL(", slots = %s" if legacy else "")),
+                (current_step, slots_enc)
+                + ((Jsonb(slots),) if legacy else ())
+                + (is_completed, session_id, student_id),
             )
 
     @staticmethod
@@ -140,6 +175,10 @@ class ConsultationRepository:
         intake_slots: Optional[dict[str, Any]] = None,
     ) -> UUID:
         ConsultationRepository.lock_student(conn, student_id)
+        legacy = legacy_columns(conn, "study_plans")
+        slots = intake_slots or {}
+        proposal_enc = encrypt_field("study_plans", "raw_proposal", plan_id, raw_proposal)
+        slots_enc = encrypt_field("study_plans", "intake_slots", plan_id, slots)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 "WITH changed AS (UPDATE study_plans SET status = 'superseded' "
@@ -151,14 +190,19 @@ class ConsultationRepository:
                 (student_id, student_id),
             )
             cur.execute(
-                """
-                INSERT INTO study_plans (
-                    id, student_id, revision_no, stage_code, status,
-                    engine_version, rule_set_version, raw_proposal, intake_slots, created_at
-                )
-                VALUES (%s, %s, %s, %s, 'active', %s, %s, %s::jsonb, %s::jsonb, clock_timestamp())
-                RETURNING id;
-                """,
+                sql.SQL(
+                    """
+                    INSERT INTO study_plans (
+                        id, student_id, revision_no, stage_code, status,
+                        engine_version, rule_set_version, raw_proposal_enc, intake_slots_enc,
+                        created_at{}
+                    )
+                    VALUES (%s, %s, %s, %s, 'active', %s, %s, %s, %s, clock_timestamp(){});
+                    """
+                ).format(
+                    sql.SQL(", raw_proposal, intake_slots" if legacy else ""),
+                    sql.SQL(", %s, %s" if legacy else ""),
+                ),
                 (
                     plan_id,
                     student_id,
@@ -166,9 +210,9 @@ class ConsultationRepository:
                     stage_code,
                     engine_version,
                     rule_set_version,
-                    json.dumps(raw_proposal),
-                    json.dumps(intake_slots or {}),
-                ),
+                    proposal_enc,
+                    slots_enc,
+                ) + ((Jsonb(raw_proposal), Jsonb(slots)) if legacy else ()),
             )
             for idx, item in enumerate(items):
                 cur.execute(
@@ -216,20 +260,25 @@ class ConsultationRepository:
         aggregate_id: str,
         payload: dict[str, Any],
     ) -> UUID:
-        with conn.cursor(row_factory=dict_row) as cur:
+        legacy = legacy_columns(conn, "outbox_events")
+        event_id = uuid4()
+        payload_enc = encrypt_field("outbox_events", "payload", event_id, payload)
+        with conn.cursor() as cur:
             cur.execute(
-                """
-                INSERT INTO outbox_events (
-                    student_id, event_type, aggregate_type, aggregate_id, payload
-                )
-                VALUES (%s, %s, %s, %s, %s::jsonb)
-                RETURNING id;
-                """,
-                (student_id, event_type, aggregate_type, aggregate_id, json.dumps(payload)),
+                sql.SQL(
+                    """
+                    INSERT INTO outbox_events (
+                        id, student_id, event_type, aggregate_type, aggregate_id, payload_enc{}
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s{});
+                    """
+                ).format(
+                    sql.SQL(", payload" if legacy else ""), sql.SQL(", %s" if legacy else "")
+                ),
+                (event_id, student_id, event_type, aggregate_type, aggregate_id, payload_enc)
+                + ((Jsonb(payload),) if legacy else ()),
             )
-            row = cur.fetchone()
-            assert row is not None
-            return UUID(str(row["id"]))
+        return event_id
 
     @staticmethod
     def check_and_record_idempotency_key(
@@ -264,22 +313,23 @@ class ConsultationRepository:
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> Optional[dict[str, Any]]:
+        columns = _plan_columns(conn)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, student_id, revision_no, stage_code, status,
-                       engine_version, rule_set_version, raw_proposal, intake_slots, created_at
-                FROM study_plans
-                WHERE student_id = %s AND status = 'active'
-                ORDER BY revision_no DESC
-                LIMIT 1;
-                """,
+                sql.SQL(
+                    """
+                    SELECT {} FROM study_plans
+                    WHERE student_id = %s AND status = 'active'
+                    ORDER BY revision_no DESC
+                    LIMIT 1;
+                    """
+                ).format(columns),
                 (student_id,),
             )
-            plan_row = cur.fetchone()
-            if not plan_row:
+            plan = cur.fetchone()
+            if plan is None:
                 return None
-            plan = dict(plan_row)
+            restore_fields(plan, "study_plans", "raw_proposal", "intake_slots")
             cur.execute(
                 """
                 SELECT id, plan_id, student_id, item_order, resource_version_id,
@@ -310,15 +360,20 @@ class ConsultationRepository:
         conn: psycopg.Connection[Any], student_id: UUID, plan_id: UUID
     ) -> Optional[dict[str, Any]]:
         """Read an owner-scoped saved plan for replay trust checks."""
+        columns = _plan_columns(conn)
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                "SELECT p.*, COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.item_order) "
-                "FROM study_plan_items i WHERE i.plan_id = p.id AND i.student_id = %s), "
-                "'[]'::jsonb) AS items FROM study_plans p WHERE p.id = %s AND p.student_id = %s",
+                sql.SQL(
+                    "SELECT {}, COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY i.item_order) "
+                    "FROM study_plan_items i WHERE i.plan_id = p.id AND i.student_id = %s), "
+                    "'[]'::jsonb) AS items FROM study_plans p WHERE p.id = %s AND p.student_id = %s"
+                ).format(columns),
                 (student_id, plan_id, student_id),
             )
             row = cur.fetchone()
-            return dict(row) if row else None
+            return (
+                restore_fields(row, "study_plans", "raw_proposal", "intake_slots") if row else None
+            )
 
     @staticmethod
     def record_daily_progress(
@@ -331,34 +386,40 @@ class ConsultationRepository:
         duration_spent_minutes: int,
         student_notes: Optional[str] = None,
     ) -> UUID:
+        legacy = legacy_columns(conn, "daily_progress_logs")
+        progress_id = uuid4()
+        notes_enc = encrypt_field(
+            "daily_progress_logs", "student_notes", progress_id, student_notes
+        )
         total_units = len(completed_units) + len(missed_units)
         rate = (len(completed_units) / max(1, total_units)) * 100.0
         # Like plan creation, use the statement's wall clock, not the transaction start.
         # A request queued on the student lock may have started before this plan existed.
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                INSERT INTO daily_progress_logs (
-                    student_id, plan_id, revision_no, completed_units,
-                    missed_units, duration_spent_minutes, completion_rate, student_notes, created_at
-                )
-                VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, clock_timestamp())
-                RETURNING id;
-                """,
+                sql.SQL(
+                    """
+                    INSERT INTO daily_progress_logs (
+                        id, student_id, plan_id, revision_no, completed_units, missed_units,
+                        duration_spent_minutes, completion_rate, student_notes_enc, created_at{}
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp(){});
+                    """
+                ).format(
+                    sql.SQL(", student_notes" if legacy else ""), sql.SQL(", %s" if legacy else "")
+                ),
                 (
+                    progress_id,
                     student_id,
                     plan_id,
                     revision_no,
-                    json.dumps(completed_units),
-                    json.dumps(missed_units),
+                    Jsonb(completed_units),
+                    Jsonb(missed_units),
                     duration_spent_minutes,
                     round(rate, 2),
-                    student_notes,
-                ),
+                    notes_enc,
+                ) + ((student_notes,) if legacy else ()),
             )
-            row = cur.fetchone()
-            assert row is not None
-            progress_id = UUID(str(row["id"]))
             cur.execute(
                 "INSERT INTO audit_events "
                 "(student_id, action, resource_type, resource_id, metadata) "
@@ -444,43 +505,46 @@ class ConsultationRepository:
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> list[dict[str, Any]]:
+        legacy = legacy_columns(conn, "daily_progress_logs")
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, student_id, plan_id, revision_no, completed_units,
-                       missed_units, duration_spent_minutes, completion_rate,
-                       student_notes, created_at
-                FROM daily_progress_logs
-                WHERE student_id = %s
-                ORDER BY created_at ASC;
-                """,
+                sql.SQL(
+                    """
+                    SELECT id, student_id, plan_id, revision_no, completed_units,
+                           missed_units, duration_spent_minutes, completion_rate,
+                           student_notes_enc, created_at{}
+                    FROM daily_progress_logs
+                    WHERE student_id = %s
+                    ORDER BY created_at ASC;
+                    """
+                ).format(sql.SQL(", student_notes" if legacy else "")),
                 (student_id,),
             )
-            return [dict(r) for r in cur.fetchall()]
+            return [
+                restore_fields(row, "daily_progress_logs", "student_notes")
+                for row in cur.fetchall()
+            ]
 
     @staticmethod
     def get_latest_intake_session(
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> Optional[dict[str, Any]]:
+        columns = _intake_columns(legacy_columns(conn, "intake_sessions"))
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT id, student_id, current_step, slots, is_completed, created_at, updated_at
-                FROM intake_sessions
-                WHERE student_id = %s
-                ORDER BY created_at DESC
-                LIMIT 1;
-                """,
+                sql.SQL(
+                    """
+                    SELECT {} FROM intake_sessions
+                    WHERE student_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT 1;
+                    """
+                ).format(columns),
                 (student_id,),
             )
             row = cur.fetchone()
-            if not row:
-                return None
-            session = dict(row)
-            if isinstance(session.get("slots"), str):
-                session["slots"] = json.loads(session["slots"])
-            return session
+            return _restore_intake_session(row) if row else None
 
     @staticmethod
     def is_feature_enabled(conn: psycopg.Connection[Any], flag_name: str) -> bool:
@@ -558,11 +622,21 @@ class ConsultationRepository:
                 return obj.isoformat()
             return str(obj)
 
+        # Cache references rather than a plaintext copy of the protected plan or message.
+        # The replay service rehydrates these only after rechecking scope and content.
+        cached = dict(response)
+        if cached.get("status") == "plan_generated" and cached.get("plan_id"):
+            cached.pop("plan", None)
+        if cached.get("response_text") and (
+            cached.get("plan_id") or cached.get("status") == "progress_recorded"
+        ):
+            cached.pop("response_text")
+            cached["_render_response_text"] = True
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE idempotency_keys SET response_body = %s::jsonb "
                 "WHERE key = %s AND student_id = %s",
-                (json.dumps(response, default=default_serializer), key, student_id),
+                (json.dumps(cached, default=default_serializer), key, student_id),
             )
 
     @staticmethod

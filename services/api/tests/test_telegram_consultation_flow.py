@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.db import get_connection_string
+from app.core.field_encryption import decrypt_field
 from app.main import app
 from app.workers.outbox_worker import process_pending_outbox_events
 
@@ -178,13 +179,13 @@ async def test_complete_end_to_end_telegram_consultation_and_delivery():
         with conn.cursor() as cur:
             # 1. Student identity
             cur.execute(
-                "SELECT id, telegram_chat_id, first_name FROM students WHERE id = %s;",
+                "SELECT id, telegram_chat_id, first_name_enc FROM students WHERE id = %s;",
                 (student_id,),
             )
             student_row = cur.fetchone()
             assert student_row is not None
             assert student_row[1] == chat_id
-            assert student_row[2] == "سارا"
+            assert decrypt_field("students", "first_name", student_row[0], student_row[2]) == "سارا"
 
             # 2. Study plan
             cur.execute(
@@ -201,8 +202,8 @@ async def test_complete_end_to_end_telegram_consultation_and_delivery():
             assert plan_row[3] == "konkur"
             assert plan_row[4] == "active"
 
-            cur.execute("SELECT intake_slots FROM study_plans WHERE id = %s", (plan_id,))
-            slots = cur.fetchone()[0]
+            cur.execute("SELECT intake_slots_enc FROM study_plans WHERE id = %s", (plan_id,))
+            slots = decrypt_field("study_plans", "intake_slots", plan_row[0], cur.fetchone()[0])
             assert slots["goal_code"] == "review"
             assert slots["study_days"] == [5, 0]
             assert slots["max_session_minutes"] == 25

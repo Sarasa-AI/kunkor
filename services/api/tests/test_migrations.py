@@ -34,11 +34,13 @@ def test_destructive_checks_reject_application_database(monkeypatch):
     require_test_database(TEST_DB_URL)
 
 
-def test_migrations_forward_and_backward():
-    # 1. Rollback all migrations
-    rollback_migrations(TEST_DB_URL, steps=999)
+def test_migrations_forward_and_backward(private_database):
+    # 0016 deliberately refuses to reconstruct plaintext in a populated database.
+    # Test fresh-schema rollback without relying on shared-suite row order or cleanup.
+    apply_migrations(private_database)
+    rollback_migrations(private_database, steps=999)
 
-    with psycopg.connect(TEST_DB_URL) as conn:
+    with psycopg.connect(private_database) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -56,10 +58,10 @@ def test_migrations_forward_and_backward():
             assert len(tables_after_down) == 0
 
     # 2. Forward
-    applied = apply_migrations(TEST_DB_URL)
+    applied = apply_migrations(private_database)
     assert applied >= 3
 
-    with psycopg.connect(TEST_DB_URL) as conn:
+    with psycopg.connect(private_database) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """

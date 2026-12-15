@@ -1,37 +1,15 @@
 """P1-C03 migration safety: fresh synthetic databases, original constraints intact."""
 
-import os
 import subprocess
 from pathlib import Path
-from uuid import uuid4
 
 import psycopg
 import pytest
 from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from scripts import execute_backup_restore_drill as drill
 from scripts.migrate import apply_migrations, rollback_migrations
-from scripts.migrate_check import require_test_database
 from scripts.verify_restore import fingerprint
-
-
-@pytest.fixture
-def private_database():
-    """Create, never reuse, a UUID-named database on the explicit test host."""
-    test_dsn = os.environ["TEST_DATABASE_URL"]
-    require_test_database(test_dsn)
-    info = conninfo_to_dict(test_dsn)
-    assert info["host"] in {"localhost", "127.0.0.1", "::1"}
-    name = f"kunkor_migration_{uuid4().hex}_test"
-    admin_dsn = make_conninfo(test_dsn, dbname="postgres")
-    with psycopg.connect(admin_dsn, autocommit=True) as conn:
-        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    dsn = make_conninfo(test_dsn, dbname=name)
-    yield dsn
-    # Only this fixture's fresh database is removed; never terminate connections.
-    with psycopg.connect(admin_dsn, autocommit=True) as conn:
-        conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
 
 
 def seed_valid(dsn):

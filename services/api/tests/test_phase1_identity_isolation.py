@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.db import get_db_connection
+from app.core.field_encryption import encrypt_field
 from app.main import app
 from app.modules.consultation.repository import ConsultationRepository
 from app.modules.identity.repository import IdentityRepository
@@ -153,11 +154,14 @@ def test_foreign_intake_mutation_rejected(students):
 
 
 def plan(conn, student):
-    return conn.execute(
-        "INSERT INTO study_plans(student_id, stage_code) "
-        "VALUES (%s,'upper_secondary') RETURNING id",
-        (student,),
-    ).fetchone()["id"]
+    plan_id = uuid4()
+    conn.execute(
+        "INSERT INTO study_plans (id, student_id, stage_code, intake_slots_enc, "
+        "raw_proposal_enc) VALUES (%s, %s, 'upper_secondary', %s, %s)",
+        (plan_id, student, encrypt_field("study_plans", "intake_slots", plan_id, {}),
+         encrypt_field("study_plans", "raw_proposal", plan_id, {})),
+    )
+    return plan_id
 
 
 def test_foreign_plan_mutation_rejected(students):
@@ -204,10 +208,15 @@ def test_context_and_history_exclude_other_student(students):
     (a, b), base = students
     with get_db_connection(test=True) as conn:
         foreign = plan(conn, b)
+        progress_id = uuid4()
+        notes = encrypt_field(
+            "daily_progress_logs", "student_notes", progress_id, "foreign-evidence"
+        )
         conn.execute(
-            "INSERT INTO daily_progress_logs(student_id,plan_id,revision_no,student_notes) "
-            "VALUES(%s,%s,1,'foreign-evidence')",
-            (b, foreign),
+            "INSERT INTO daily_progress_logs "
+            "(id, student_id, plan_id, revision_no, student_notes_enc) "
+            "VALUES (%s, %s, %s, 1, %s)",
+            (progress_id, b, foreign, notes),
         )
         conn.commit()
     context = client.get(f"/api/v1/identity/context?student_id={b}", headers=headers(base))

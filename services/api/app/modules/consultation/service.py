@@ -104,11 +104,18 @@ class ConsultationService:
     ) -> dict[str, Any]:
         """Replay educational results only while their current catalog sources are trusted."""
         result = dict(result)
+        render_text = bool(
+            result.pop("_render_response_text", False) or result.get("response_text")
+        )
         if isinstance(result.get("plan"), dict):
             result["plan"] = dict(result["plan"])
             result["plan"].pop("raw_proposal", None)
         reference = result.get("plan_id")
         if reference is None:
+            if render_text and result.get("status") == "progress_recorded":
+                result["response_text"] = self._format_no_revision_message(
+                    result["completion_rate"], result["adherence"], result["revision_reason"]
+                )
             return result
         plan = self.repo.get_study_plan_by_id(conn, student_id, UUID(str(reference)))
         slots = (plan or {}).get("intake_slots") or {}
@@ -118,7 +125,8 @@ class ConsultationService:
             grade=slots.get("grade"),
             track=slots.get("track"),
         )
-        if plan is None or trusted_plan_view(conn, plan) is None:
+        view = trusted_plan_view(conn, plan) if plan is not None else None
+        if plan is None or view is None:
             return {
                 "status": "awaiting_content",
                 "student_id": str(student_id),
@@ -136,8 +144,21 @@ class ConsultationService:
                 "citations": [],
                 "response_text": "A newer plan is available through the active plan interface.",
             }
+        if result.get("status") == "plan_generated":
+            # Return the same enriched shape as first delivery, not the lighter trust probe.
+            active = self.repo.get_active_study_plan(conn, student_id)
+            if active is None or str(active["id"]) != str(reference):
+                return {
+                    "status": "plan_superseded",
+                    "student_id": str(student_id),
+                    "plan": None,
+                    "citations": [],
+                    "response_text": "A newer plan is available through the active plan interface.",
+                }
+            active.pop("raw_proposal", None)
+            result["plan"] = active
         # Regenerate any cached educational text from the current trusted titles.
-        if result.get("response_text"):
+        if render_text:
             intake = IntakeSlots(**slots)
             validated = StudyPlan.model_validate(
                 {

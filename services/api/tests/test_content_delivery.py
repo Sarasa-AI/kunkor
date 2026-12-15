@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.db import get_db_connection
+from app.core.field_encryption import decrypt_field, encrypt_field
 from app.modules.consultation.repository import ConsultationRepository
 from app.modules.content.management import (
     BookFields,
@@ -86,7 +87,12 @@ def delivery_catalog(monkeypatch):
                     "message_text": "CACHED UNVERIFIED OLD TITLE",
                 },
             )
-            event = conn.execute("SELECT * FROM outbox_events WHERE id=%s", (event_id,)).fetchone()
+            event = conn.execute(
+                "SELECT * FROM outbox_events WHERE id=%s", (event_id,)
+            ).fetchone()
+            event["payload"] = decrypt_field(
+                "outbox_events", "payload", event_id, event.pop("payload_enc")
+            )
             sends = []
 
             def send(chat_id, text):
@@ -188,13 +194,12 @@ def test_republished_content_does_not_reuse_older_cached_plan(delivery_catalog):
 
 @pytest.mark.parametrize("archived", [False, True])
 def test_generic_educational_guidance_uses_current_catalog_gate(delivery_catalog, archived):
-    from psycopg.types.json import Jsonb
-
     conn, owner, _, unit, event, sends = delivery_catalog
     payload = {**event["payload"], "requires_trusted_catalog": True}
     conn.execute(
-        "UPDATE outbox_events SET event_type='TELEGRAM_MESSAGE_REQUESTED', payload=%s WHERE id=%s",
-        (Jsonb(payload), event["id"]),
+        "UPDATE outbox_events SET event_type='TELEGRAM_MESSAGE_REQUESTED', "
+        "payload_enc=%s WHERE id=%s",
+        (encrypt_field("outbox_events", "payload", event["id"], payload), event["id"]),
     )
     if archived:
         owner.transition(conn, unit["id"], "archive", book=False)
