@@ -188,8 +188,11 @@ class OperationsRepository:
         feature_key: str,
         is_granted: bool = True,
         valid_to: Optional[datetime] = None,
-    ) -> dict[str, Any]:
+    ) -> Optional[dict[str, Any]]:
         with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("SELECT id FROM students WHERE id = %s FOR UPDATE", (student_id,))
+            if cur.fetchone() is None:
+                return None
             cur.execute(
                 """
                 INSERT INTO entitlements (student_id, feature_key, is_granted, valid_to)

@@ -518,6 +518,8 @@ class ConsultationRepository:
     def lock_student(conn: psycopg.Connection[Any], student_id: UUID) -> None:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM students WHERE id = %s FOR UPDATE", (student_id,))
+            if cur.fetchone() is None:
+                raise HTTPException(404, "Student not found.")
 
     @staticmethod
     def begin_request(
