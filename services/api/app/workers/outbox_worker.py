@@ -122,7 +122,7 @@ def publish_to_queue(event: dict, conn: psycopg.Connection[Any] | None = None) -
     )
     if educational:
         if conn is not None:
-            # Release read-side locks after delivery instead of holding them for the batch.
+            # Release trust and recipient locks after delivery, leaving the claim intact.
             with conn.transaction(force_rollback=True):
                 conn.execute("SET LOCAL lock_timeout = '1s'")
                 return _deliver_current_plan(event, conn)
@@ -139,98 +139,97 @@ def publish_to_queue(event: dict, conn: psycopg.Connection[Any] | None = None) -
 MAX_RETRIES = 5
 
 
-def process_pending_outbox_events(limit: int = 50, test: bool = False) -> int:
-    with get_db_connection(test=test) as conn:
+def _process_claimed_event(conn: psycopg.Connection[Any], row: dict[str, Any]) -> bool:
+    try:
+        # Roll back a failed delivery's DB work without releasing the outer claim.
         with conn.transaction():
-            legacy = legacy_columns(conn, "outbox_events")
-            with conn.cursor() as cur:
-                cur.execute(
+            event_data = dict(row)
+            if (
+                row["event_type"] in EDUCATIONAL_DELIVERY_EVENTS
+                or row["event_type"] == "TELEGRAM_MESSAGE_REQUESTED"
+            ):
+                restore_fields(event_data, "outbox_events", "payload")
+                if isinstance(event_data["payload"], str):
+                    try:
+                        event_data["payload"] = json.loads(event_data["payload"])
+                    except ValueError:
+                        pass
+            else:
+                event_data.pop("payload_enc")
+                event_data.pop("payload", None)
+            message_id = publish_to_queue(event_data, conn)
+            conn.execute(
+                """
+                UPDATE outbox_events
+                SET processed_at = NOW(), telegram_message_id = %s, last_error = NULL
+                WHERE id = %s;
+                """,
+                (message_id, row["id"]),
+            )
+        return True
+    except DeliveryDisabled:
+        pass
+    except psycopg.errors.LockNotAvailable:
+        # Do not count time already spent in this transaction against the deferral.
+        conn.execute(
+            "UPDATE outbox_events "
+            "SET next_attempt_at = statement_timestamp() + INTERVAL '2 seconds' WHERE id = %s",
+            (row["id"],),
+        )
+    except Exception as exc:
+        error_type = type(exc).__name__
+        logger.error("Failed to publish outbox event (%s)", error_type)
+        new_retries = (
+            MAX_RETRIES if isinstance(exc, PermanentDeliveryError) else row["retry_count"] + 1
+        )
+        if new_retries >= MAX_RETRIES:
+            logger.critical("Outbox event reached max retries (%d); dead-lettered.", MAX_RETRIES)
+        conn.execute(
+            """
+            UPDATE outbox_events
+            SET retry_count = %s,
+                next_attempt_at = statement_timestamp() + (%s * INTERVAL '1 second'),
+                last_error = %s
+            WHERE id = %s;
+            """,
+            (new_retries, min(300, 2**new_retries), error_type, row["id"]),
+        )
+    return False
+
+
+def process_pending_outbox_events(limit: int = 50, test: bool = False) -> int:
+    """Claim and commit one event at a time, counting at most `limit` attempts."""
+    processed_count = 0
+    attempted: list[UUID] = []
+    with get_db_connection(test=test) as conn:
+        for _ in range(limit):
+            with conn.transaction():
+                legacy = legacy_columns(conn, "outbox_events")
+                row = conn.execute(
                     sql.SQL(
                         """
                         SELECT id, student_id, event_type, aggregate_type, aggregate_id,
                                retry_count, payload_enc{}
                         FROM outbox_events
                         WHERE processed_at IS NULL AND retry_count < %s
-                          AND next_attempt_at <= NOW()
-                        ORDER BY occurred_at ASC
-                        LIMIT %s
+                          AND next_attempt_at <= NOW() AND id <> ALL(%s::uuid[])
+                        ORDER BY occurred_at ASC, id ASC
+                        LIMIT 1
                         FOR UPDATE SKIP LOCKED;
                         """
                     ).format(sql.SQL(", payload" if legacy else "")),
-                    (MAX_RETRIES, limit),
-                )
-                rows = cur.fetchall()
-                if not rows:
-                    return 0
-
-                processed_count = 0
-                for row in rows:
-                    try:
-                        with conn.transaction():
-                            # Only claimed, due delivery events need the payload. Keep decryption
-                            # and ownership checks inside the row-locking transaction.
-                            event_data = dict(row)
-                            if (
-                                row["event_type"] in EDUCATIONAL_DELIVERY_EVENTS
-                                or row["event_type"] == "TELEGRAM_MESSAGE_REQUESTED"
-                            ):
-                                restore_fields(event_data, "outbox_events", "payload")
-                                if isinstance(event_data["payload"], str):
-                                    try:
-                                        event_data["payload"] = json.loads(event_data["payload"])
-                                    except ValueError:
-                                        pass
-                            else:
-                                event_data.pop("payload_enc")
-                                event_data.pop("payload", None)
-                            message_id = publish_to_queue(event_data, conn)
-                            cur.execute(
-                                """
-                                UPDATE outbox_events
-                                SET processed_at = NOW(), telegram_message_id = %s,
-                                    last_error = NULL
-                                WHERE id = %s;
-                                """,
-                                (message_id, row["id"]),
-                            )
-                            processed_count += 1
-                    except DeliveryDisabled:
-                        continue
-                    except psycopg.errors.LockNotAvailable:
-                        cur.execute(
-                            "UPDATE outbox_events "
-                            "SET next_attempt_at = NOW() + INTERVAL '2 seconds' WHERE id = %s",
-                            (row["id"],),
-                        )
-                    except Exception as exc:
-                        logger.error(
-                            "Failed to publish event %s (%s)", row["id"], type(exc).__name__
-                        )
-                        new_retries = (
-                            MAX_RETRIES
-                            if isinstance(exc, PermanentDeliveryError)
-                            else row["retry_count"] + 1
-                        )
-                        if new_retries >= MAX_RETRIES:
-                            logger.critical(
-                                "Event %s reached max retries (%d); dead-lettered.",
-                                row["id"],
-                                MAX_RETRIES,
-                            )
-                        with conn.transaction():
-                            cur.execute(
-                                """
-                                UPDATE outbox_events
-                                SET retry_count = %s,
-                                    next_attempt_at = NOW() + (%s * INTERVAL '1 second'),
-                                    last_error = %s
-                                WHERE id = %s;
-                                """,
-                                (new_retries, min(300, 2**new_retries),
-                                 type(exc).__name__, row["id"]),
-                            )
-
-                return processed_count
+                    (MAX_RETRIES, attempted),
+                ).fetchone()
+                if row is None:
+                    break
+                # Disabled sends remain due; deferred sends may become due during this cycle.
+                attempted.append(row["id"])
+                processed = _process_claimed_event(conn, row)
+                # A crash before this transaction commits can repeat an accepted send, but
+                # cannot roll back any earlier event's receipt.
+            if processed:
+                processed_count += 1
+    return processed_count
 
 
 def run_worker(poll_interval: float = 2.0, once: bool = False) -> None:

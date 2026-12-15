@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -20,6 +21,8 @@ from app.schemas.planning import IntakeSlots
 def synthetic_enabled_provider(monkeypatch):
     monkeypatch.setattr(settings, "NINEROUTER_ENABLED", True)
     monkeypatch.setattr(settings, "NINEROUTER_API_KEY", "synthetic-provider-key")
+    monkeypatch.setattr(settings, "NINEROUTER_TOKEN_BUDGET_MODEL", settings.NINEROUTER_MODEL)
+    monkeypatch.setattr(settings, "NINEROUTER_INPUT_TOKEN_UPPER_BOUND", 4096)
 
 
 @pytest.fixture
@@ -97,7 +100,7 @@ async def test_9router_fallback_on_timeout(sample_intake, sample_catalog):
             timeout_seconds=0.05,
             max_retries=0,
             client=client,
-            usage_reserver=lambda _: True,
+            usage_reserver=lambda *_: uuid4(),
         )
         proposal = await provider.propose_study_plan(sample_intake, sample_catalog)
         assert proposal["source"] == "deterministic_fallback_planner"
@@ -114,7 +117,7 @@ async def test_9router_fallback_on_http_500(sample_intake, sample_catalog):
             timeout_seconds=5.0,
             max_retries=0,
             client=client,
-            usage_reserver=lambda _: True,
+            usage_reserver=lambda *_: uuid4(),
         )
         proposal = await provider.propose_study_plan(sample_intake, sample_catalog)
         assert proposal["source"] == "deterministic_fallback_planner"
@@ -129,7 +132,10 @@ async def test_9router_success_records_spend(sample_intake, sample_catalog):
         )
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": json_content}}]},
+            json={
+                "choices": [{"message": {"content": json_content}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 40, "total_tokens": 140},
+            },
         )
 
     transport = httpx.MockTransport(success_handler)
@@ -139,11 +145,12 @@ async def test_9router_success_records_spend(sample_intake, sample_catalog):
             timeout_seconds=5.0,
             budget=budget,
             client=client,
-            usage_reserver=lambda _: True,
+            usage_reserver=lambda *_: uuid4(),
+            usage_reconciler=lambda _ticket, total: total == 140,
         )
         proposal = await provider.propose_study_plan(sample_intake, sample_catalog)
         assert proposal["source"] == "9router"
-        assert budget.current_spend_usd > 0.0
+        assert budget.current_spend_usd == pytest.approx(100 * 0.0000005 + 40 * 0.0000015)
 
 
 @pytest.mark.asyncio
@@ -170,7 +177,7 @@ async def test_9router_handles_http_429_with_retry_and_success(sample_intake, sa
             timeout_seconds=5.0,
             max_retries=2,
             client=client,
-            usage_reserver=lambda _: True,
+            usage_reserver=lambda *_: uuid4(),
         )
         proposal = await provider.propose_study_plan(sample_intake, sample_catalog)
         assert proposal["source"] == "9router"
@@ -192,7 +199,7 @@ async def test_9router_handles_http_429_exhausted_falls_back(sample_intake, samp
             timeout_seconds=5.0,
             max_retries=1,
             client=client,
-            usage_reserver=lambda _: True,
+            usage_reserver=lambda *_: uuid4(),
         )
         proposal = await provider.propose_study_plan(sample_intake, sample_catalog)
         assert proposal["source"] == "deterministic_fallback_planner"
@@ -222,7 +229,7 @@ async def test_pii_masking_in_ai_request_payload(sample_catalog):
 
     transport = httpx.MockTransport(interceptor_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        provider = NineRouterProvider(client=client, usage_reserver=lambda _: True)
+        provider = NineRouterProvider(client=client, usage_reserver=lambda *_: uuid4())
         await provider.propose_study_plan(intake, sample_catalog)
 
     assert len(captured_payloads) == 1
@@ -265,7 +272,7 @@ async def test_total_deadline_includes_retries(sample_intake, sample_catalog):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         provider = NineRouterProvider(
-            client=client, usage_reserver=lambda _: True, timeout_seconds=0.03, max_retries=3
+            client=client, usage_reserver=lambda *_: uuid4(), timeout_seconds=0.03, max_retries=3
         )
         started = asyncio.get_running_loop().time()
         proposal = await provider.propose_study_plan(sample_intake, sample_catalog)
@@ -290,9 +297,8 @@ async def test_prompt_contains_only_structured_context(sample_intake, sample_cat
     )
     sample_catalog[0]["title"] = "untrusted private name"
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        await NineRouterProvider(client=client, usage_reserver=lambda _: True).propose_study_plan(
-            intake, sample_catalog, completed_unit_ids={"res_math_1"}
-        )
+        provider = NineRouterProvider(client=client, usage_reserver=lambda *_: uuid4())
+        await provider.propose_study_plan(intake, sample_catalog, completed_unit_ids={"res_math_1"})
     context = json.loads(captured[0]["messages"][1]["content"])
     assert context["weak_subjects"] == ["biology"]
     assert "target_exam" not in context

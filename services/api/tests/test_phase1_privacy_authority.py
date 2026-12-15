@@ -2,6 +2,7 @@
 
 import json
 import logging
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -21,6 +22,8 @@ SENTINEL = "PRIVATE_STUDENT_ALICE_09123456789"
 def synthetic_enabled_provider(monkeypatch):
     monkeypatch.setattr(settings, "NINEROUTER_ENABLED", True)
     monkeypatch.setattr(settings, "NINEROUTER_API_KEY", "synthetic-provider-key")
+    monkeypatch.setattr(settings, "NINEROUTER_TOKEN_BUDGET_MODEL", settings.NINEROUTER_MODEL)
+    monkeypatch.setattr(settings, "NINEROUTER_INPUT_TOKEN_UPPER_BOUND", 4096)
 
 
 @pytest.mark.asyncio
@@ -72,7 +75,7 @@ async def test_provider_uses_opaque_identifiers_and_maps_response_back():
         stage_code="konkur", grade="G12", track="experimental", daily_study_capacity_minutes=60
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = NineRouterProvider(client=client, usage_reserver=lambda _: True)
+        provider = NineRouterProvider(client=client, usage_reserver=lambda *_: uuid4())
         result = await provider.propose_study_plan(intake, resources, {SENTINEL + "_prior"})
     assert captured
     assert SENTINEL not in captured[0]
@@ -111,9 +114,8 @@ async def test_provider_rejects_nested_untrusted_resource_values(field, value):
         stage_code="konkur", grade="G12", track="experimental", daily_study_capacity_minutes=60
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        await NineRouterProvider(client=client, usage_reserver=lambda _: True).propose_study_plan(
-            intake, [resource]
-        )
+        provider = NineRouterProvider(client=client, usage_reserver=lambda *_: uuid4())
+        await provider.propose_study_plan(intake, [resource])
     assert all(SENTINEL not in payload for payload in captured)
 
 
@@ -148,7 +150,7 @@ async def test_provider_exception_text_not_logged(caplog):
     with caplog.at_level(logging.WARNING):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             await NineRouterProvider(
-                client=client, usage_reserver=lambda _: True, max_retries=0
+                client=client, usage_reserver=lambda *_: uuid4(), max_retries=0
             ).propose_study_plan(
                 intake, get_resources_for_stage(intake.stage_code, grade=intake.grade)
             )
@@ -194,8 +196,6 @@ def test_boundary_checker_rejects_persistence_in_other_pure_namespaces(
 
 @pytest.mark.asyncio
 async def test_enabled_provider_constructs_transport_and_reserves_before_request(monkeypatch):
-    from uuid import uuid4
-
     constructed = []
     reservations = []
     requests = []
@@ -211,9 +211,10 @@ async def test_enabled_provider_constructs_transport_and_reserves_before_request
         constructed.append(True)
         return original_client(transport=httpx.MockTransport(handler), **kwargs)
 
-    def reserve(student_id):
+    def reserve(student_id, input_bound, output_cap):
+        assert (input_bound, output_cap) == (4096, 2048)
         reservations.append(student_id)
-        return True
+        return uuid4()
 
     monkeypatch.setattr(httpx, "AsyncClient", synthetic_client)
     monkeypatch.setattr("app.ai.provider.reserve_daily_attempt", reserve)
@@ -244,7 +245,7 @@ async def test_enabled_provider_accepts_general_async_transport():
 
     intake = IntakeSlots(stage_code="konkur", grade="G12", daily_study_capacity_minutes=60)
     async with httpx.AsyncClient(transport=SyntheticTransport()) as client:
-        provider = NineRouterProvider(client=client, usage_reserver=lambda _: True)
+        provider = NineRouterProvider(client=client, usage_reserver=lambda *_: uuid4())
         result = await provider.propose_study_plan(
             intake, get_resources_for_stage(intake.stage_code, grade=intake.grade)
         )
@@ -257,7 +258,7 @@ async def test_disabled_provider_does_not_use_injected_transport(monkeypatch):
     async def unexpected_request(request):
         raise AssertionError("Disabled provider must not send a request")
 
-    def unexpected_reservation(student_id):
+    def unexpected_reservation(*args):
         raise AssertionError("Disabled provider must not reserve a call")
 
     monkeypatch.setattr(settings, "NINEROUTER_ENABLED", False)
@@ -281,7 +282,7 @@ async def test_missing_or_default_credentials_prevent_provider_requests(monkeypa
     monkeypatch.setattr(settings, "NINEROUTER_API_KEY", key)
     intake = IntakeSlots(stage_code="konkur", grade="G12", daily_study_capacity_minutes=60)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = NineRouterProvider(client=client, usage_reserver=lambda _: True)
+        provider = NineRouterProvider(client=client, usage_reserver=lambda *_: uuid4())
         result = await provider.propose_study_plan(
             intake, get_resources_for_stage(intake.stage_code, grade=intake.grade)
         )
@@ -298,7 +299,7 @@ async def test_provider_trace_has_run_and_version_metadata(caplog):
     with caplog.at_level(logging.INFO, logger="kunkor.telemetry.ai"):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             result = await NineRouterProvider(
-                client=client, usage_reserver=lambda _: True
+                client=client, usage_reserver=lambda *_: uuid4()
             ).propose_study_plan(
                 intake, get_resources_for_stage(intake.stage_code, grade=intake.grade)
             )

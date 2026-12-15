@@ -13,14 +13,19 @@ server's role catalogue.
 """
 
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from psycopg.rows import dict_row
 
+from app.core import ai_usage
+from app.core.config import settings
 from app.core.field_encryption import encrypt_field
 
 REPO_API_DIR = Path(__file__).resolve().parents[1]
@@ -134,6 +139,21 @@ def _as_error(role_password, statement, params=None):
     return excinfo.value
 
 
+@pytest.fixture
+def runtime_student(provisioned_roles) -> Iterator[UUID]:
+    chat_id = int(uuid4().int % 900000000) + 100000000
+    student = _as(
+        provisioned_roles["runtime"],
+        "INSERT INTO public.students (telegram_chat_id, telegram_user_id) "
+        "VALUES (%s, %s) RETURNING id",
+        (chat_id, chat_id),
+    )[0]["id"]
+    try:
+        yield student
+    finally:
+        _purge_subject(student)
+
+
 def test_roles_are_not_superuser_or_privileged(provisioned_roles):
     for key in ("runtime", "operator"):
         rows = _as(
@@ -151,16 +171,12 @@ def test_roles_are_not_superuser_or_privileged(provisioned_roles):
         }, (key, attrs)
 
 
-def test_runtime_role_succeeds_on_application_write_paths(provisioned_roles):
+def test_runtime_role_succeeds_on_application_write_paths(
+    provisioned_roles, runtime_student, monkeypatch
+):
     """The real request path must work with least-privilege grants."""
     runtime = provisioned_roles["runtime"]
-    chat_id = int(uuid4().int % 900000000) + 100000000
-    student = _as(
-        runtime,
-        "INSERT INTO public.students (telegram_chat_id, telegram_user_id) "
-        "VALUES (%s, %s) RETURNING id",
-        (chat_id, chat_id),
-    )[0]["id"]
+    student = runtime_student
 
     _as(
         runtime,
@@ -182,11 +198,60 @@ def test_runtime_role_succeeds_on_application_write_paths(provisioned_roles):
         (plan_id, student, encrypt_field("study_plans", "intake_slots", plan_id, {}),
          encrypt_field("study_plans", "raw_proposal", plan_id, {})),
     )
-    _as(
-        runtime,
-        "INSERT INTO public.ai_daily_usage (usage_day, scope_key) VALUES (CURRENT_DATE, 'global') "
-        "ON CONFLICT DO NOTHING",
-    )
+    # Route the unmocked accounting functions to the scratch database as runtime,
+    # not the migration owner or the unrelated TEST_DATABASE_URL session fixture.
+    for name, value in {
+        "TEST_DATABASE_URL": _role_dsn(*runtime),
+        "NINEROUTER_ATTEMPT_COST_CEILING_USD": Decimal("0.01"),
+        "NINEROUTER_GLOBAL_DAILY_CALLS": 10,
+        "NINEROUTER_STUDENT_DAILY_CALLS": 10,
+        "NINEROUTER_GLOBAL_DAILY_RESERVED_USD": Decimal("1"),
+        "NINEROUTER_STUDENT_DAILY_RESERVED_USD": Decimal("1"),
+        "NINEROUTER_GLOBAL_DAILY_TOKENS": 1000,
+        "NINEROUTER_STUDENT_DAILY_TOKENS": 1000,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+
+    # Pin just the UTC clock: both calls must exercise the same counter.
+    day = date(2000, 1, 1)
+    monkeypatch.setattr(ai_usage, "_usage_day", lambda _cur: day)
+    try:
+        attempt_ids = set()
+        for _ in range(2):  # Exercise both initial INSERT and ON CONFLICT UPDATE.
+            attempt = ai_usage.reserve_daily_attempt(student, 60, 40)
+            assert isinstance(attempt, UUID)
+            attempt_ids.add(attempt)
+            assert ai_usage.reconcile_daily_attempt(attempt, 75) is True
+
+        tickets = _as(
+            runtime,
+            "SELECT attempt_id, usage_day, reserved_tokens, actual_tokens "
+            "FROM public.ai_token_reservations WHERE student_id = %s",
+            (student,),
+        )
+        assert len(tickets) == 2
+        assert {ticket["attempt_id"] for ticket in tickets} == attempt_ids
+        for ticket in tickets:
+            assert (ticket["usage_day"], ticket["reserved_tokens"], ticket["actual_tokens"]) == (
+                day, 100, 75
+            )
+        counters = _as(
+            runtime,
+            "SELECT scope_key, attempts, reserved_usd, accounted_tokens FROM public.ai_daily_usage "
+            "WHERE usage_day = %s AND scope_key IN ('global', %s)",
+            (day, f"student:{student}"),
+        )
+        assert {row["scope_key"] for row in counters} == {"global", f"student:{student}"}
+        for row in counters:
+            assert (row["attempts"], row["reserved_usd"], row["accounted_tokens"]) == (
+                2, Decimal("0.02"), 150
+            )
+    finally:
+        with _admin() as conn:
+            conn.execute(
+                "DELETE FROM public.ai_daily_usage WHERE scope_key = 'global' AND usage_day = %s",
+                (day,),
+            )
     # The one UPDATE the runtime legitimately performs on an append-only table:
     # superseding the active plan version, which is what a revision writes.
     _as(
@@ -199,8 +264,6 @@ def test_runtime_role_succeeds_on_application_write_paths(provisioned_roles):
     )
     assert rows[0]["status"] == "superseded"
 
-    _purge_subject(student)
-
 
 def test_runtime_role_is_denied_superuser_and_ddl(provisioned_roles):
     runtime = provisioned_roles["runtime"]
@@ -209,10 +272,11 @@ def test_runtime_role_is_denied_superuser_and_ddl(provisioned_roles):
     assert _as_error(runtime, "CREATE TABLE students (id int)").sqlstate == "42501"
 
 
-def test_runtime_role_cannot_delete_or_mutate_unauthorized_tables(provisioned_roles):
+def test_runtime_role_cannot_delete_or_mutate_unauthorized_tables(
+    provisioned_roles, runtime_student
+):
     runtime = provisioned_roles["runtime"]
-    # The runtime role never receives DELETE anywhere, and never receives UPDATE on
-    # append-only history, so these must fail closed on privileges alone.
+    # Student data and append-only history are protected by privileges alone.
     for statement in (
         "DELETE FROM public.students",
         "DELETE FROM public.audit_events",
@@ -223,6 +287,89 @@ def test_runtime_role_cannot_delete_or_mutate_unauthorized_tables(provisioned_ro
         "UPDATE public.study_plans SET raw_proposal_enc = raw_proposal_enc",
     ):
         assert _as_error(runtime, statement).sqlstate == "42501", statement
+
+    student, attempt, day = runtime_student, uuid4(), date(2000, 1, 2)
+    scope = f"student:{student}"
+    _as(
+        runtime,
+        "INSERT INTO public.ai_token_reservations "
+        "(attempt_id, student_id, usage_day, reserved_tokens) VALUES (%s, %s, %s, 100)",
+        (attempt, student, day),
+    )
+    _as(
+        runtime,
+        "INSERT INTO public.ai_daily_usage (usage_day, scope_key) VALUES (%s, %s) "
+        "ON CONFLICT DO NOTHING",
+        (day, scope),
+    )
+    for statement, params in (
+        ("DELETE FROM public.ai_token_reservations WHERE attempt_id = %s", (attempt,)),
+        ("TRUNCATE public.ai_token_reservations", None),
+        (
+            "INSERT INTO public.ai_token_reservations "
+            "(attempt_id, student_id, usage_day, reserved_tokens, actual_tokens) "
+            "VALUES (%s, %s, %s, 100, 75)",
+            (uuid4(), student, day),
+        ),
+    ):
+        assert _as_error(runtime, statement, params).sqlstate == "42501", statement
+    for column in ("attempt_id", "student_id", "usage_day", "reserved_tokens"):
+        statement = (
+            f"UPDATE public.ai_token_reservations SET {column} = {column} WHERE attempt_id = %s"
+        )
+        assert _as_error(runtime, statement, (attempt,)).sqlstate == "42501", statement
+    for column in ("usage_day", "scope_key"):
+        statement = f"UPDATE public.ai_daily_usage SET {column} = {column} WHERE scope_key = %s"
+        assert _as_error(runtime, statement, (scope,)).sqlstate == "42501", statement
+
+    # Allowed columns still enforce constraints; each probe gets a new connection.
+    for statement, params, sqlstate in (
+        (
+            "UPDATE public.ai_daily_usage SET accounted_tokens = 'NaN'::numeric "
+            "WHERE scope_key = %s",
+            (scope,),
+            "23514",
+        ),
+        (
+            "UPDATE public.ai_daily_usage SET accounted_tokens = -1 WHERE scope_key = %s",
+            (scope,),
+            "23514",
+        ),
+        (
+            "UPDATE public.ai_token_reservations SET actual_tokens = 0 WHERE attempt_id = %s",
+            (attempt,),
+            "23514",
+        ),
+        (
+            "INSERT INTO public.ai_token_reservations "
+            "(attempt_id, student_id, usage_day, reserved_tokens) VALUES (%s, %s, %s, %s)",
+            (uuid4(), student, day, 0),
+            "23514",
+        ),
+        (
+            "INSERT INTO public.ai_token_reservations "
+            "(attempt_id, student_id, usage_day, reserved_tokens) VALUES (%s, %s, %s, %s)",
+            (uuid4(), uuid4(), day, 100),
+            "23503",
+        ),
+    ):
+        assert _as_error(runtime, statement, params).sqlstate == sqlstate, statement
+    assert _as(
+        runtime,
+        "SELECT * FROM public.ai_token_reservations WHERE student_id = %s",
+        (student,),
+    ) == [
+        {
+            "attempt_id": attempt,
+            "student_id": student,
+            "usage_day": day,
+            "reserved_tokens": 100,
+            "actual_tokens": None,
+        }
+    ]
+    assert _as(
+        runtime, "SELECT accounted_tokens FROM public.ai_daily_usage WHERE scope_key = %s", (scope,)
+    ) == [{"accounted_tokens": 0}]
 
 
 def test_runtime_role_cannot_read_or_execute_erasure_boundary(provisioned_roles):
@@ -269,8 +416,21 @@ def test_operator_role_files_authorization_but_cannot_tamper(provisioned_roles):
         "DELETE FROM public.retention_erasure_authorizations WHERE student_id = %s",
         (student,),
     ).sqlstate == "42501"
-    # The operator is not a general reader either.
+    # The operator is not a general reader and cannot manage quota tickets directly.
     assert _as_error(operator, "SELECT count(*) FROM public.students").sqlstate == "42501"
+    for statement, params in (
+        ("SELECT * FROM public.ai_token_reservations", None),
+        (
+            "INSERT INTO public.ai_token_reservations "
+            "(attempt_id, student_id, usage_day, reserved_tokens) VALUES (%s, %s, CURRENT_DATE, 1)",
+            (uuid4(), student),
+        ),
+        ("UPDATE public.ai_token_reservations SET actual_tokens = 1", None),
+        ("DELETE FROM public.ai_token_reservations", None),
+        ("TRUNCATE public.ai_token_reservations", None),
+        ("SELECT accounted_tokens FROM public.ai_daily_usage", None),
+    ):
+        assert _as_error(operator, statement, params).sqlstate == "42501", statement
 
     _purge_subject(student)
 
@@ -278,9 +438,11 @@ def test_operator_role_files_authorization_but_cannot_tamper(provisioned_roles):
 def test_erasure_succeeds_as_operator_without_superuser(provisioned_roles):
     """End-to-end: a non-superuser operator can execute a real erasure."""
     operator = provisioned_roles["operator"]
+    runtime = provisioned_roles["runtime"]
     from scripts.student_retention import (
         create_retention_authorization,
         execute_student_erasure,
+        inventory_student_data,
     )
 
     with _admin() as conn:
@@ -292,10 +454,20 @@ def test_erasure_succeeds_as_operator_without_superuser(provisioned_roles):
             (chat_id, chat_id),
         ).fetchone()["id"]
         conn.execute(
-            "INSERT INTO public.ai_daily_usage (usage_day, scope_key, attempts) "
-            "VALUES (CURRENT_DATE, %s, 2)",
+            "INSERT INTO public.ai_daily_usage (usage_day, scope_key, attempts, accounted_tokens) "
+            "VALUES (CURRENT_DATE, %s, 2, 100)",
             (f"student:{student}",),
         )
+        conn.execute(
+            "INSERT INTO public.ai_token_reservations "
+            "(attempt_id, student_id, usage_day, reserved_tokens) "
+            "VALUES (%s, %s, CURRENT_DATE, 100)",
+            (uuid4(), student),
+        )
+
+    with psycopg.connect(_role_dsn(*runtime), row_factory=dict_row) as conn:
+        inventory = inventory_student_data(conn, student, include_token_reservations=True)
+    assert inventory["ai_token_reservations"] == inventory["ai_daily_usage"] == 1
 
     username, password = operator
     with psycopg.connect(_role_dsn(username, password), row_factory=dict_row) as conn:
@@ -306,6 +478,7 @@ def test_erasure_succeeds_as_operator_without_superuser(provisioned_roles):
             summary = execute_student_erasure(conn, student, 30, token)
         assert summary["students"] == 1
         assert summary["ai_daily_usage"] == 1
+        assert "ai_token_reservations" not in summary
 
     with _admin() as conn:
         assert conn.execute(
@@ -314,4 +487,8 @@ def test_erasure_succeeds_as_operator_without_superuser(provisioned_roles):
         assert conn.execute(
             "SELECT COUNT(*) AS c FROM public.ai_daily_usage WHERE scope_key = %s",
             (f"student:{student}",),
+        ).fetchone()["c"] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) AS c FROM public.ai_token_reservations WHERE student_id = %s",
+            (student,),
         ).fetchone()["c"] == 0

@@ -88,7 +88,7 @@ async def test_empty_catalog_does_not_call_provider_or_reserve_usage(monkeypatch
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request)) as client:
         provider = NineRouterProvider(
-            client=client, usage_reserver=lambda student: reservations.append(student)
+            client=client, usage_reserver=lambda *args: reservations.append(args)
         )
         intake = IntakeSlots(
             stage_code="konkur", grade="G12", track="experimental", daily_study_capacity_minutes=60

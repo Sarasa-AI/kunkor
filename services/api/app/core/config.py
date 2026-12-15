@@ -43,6 +43,12 @@ class Settings(BaseSettings):
         default=Decimal("0"), ge=0, le=100, decimal_places=8, allow_inf_nan=False
     )
 
+    # An unset budget or model-bound input contract denies external attempts.
+    NINEROUTER_GLOBAL_DAILY_TOKENS: int = Field(default=0, ge=0, le=10**12)
+    NINEROUTER_STUDENT_DAILY_TOKENS: int = Field(default=0, ge=0, le=10**12)
+    NINEROUTER_TOKEN_BUDGET_MODEL: str = ""
+    NINEROUTER_INPUT_TOKEN_UPPER_BOUND: int = Field(default=0, ge=0, le=10**7)
+
     # Telegram configuration (Phase 3)
     TELEGRAM_DELIVERY_ENABLED: bool = False
     TELEGRAM_BOT_TOKEN: str = ""
