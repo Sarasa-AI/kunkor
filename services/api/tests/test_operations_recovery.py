@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.db import get_db_connection
+from app.core.field_encryption import encrypt_field
 from app.main import app
 
 
@@ -18,10 +19,10 @@ def test_dead_letter_retry_requires_admin_and_is_audited(monkeypatch):
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO outbox_events(id, event_type, aggregate_type, aggregate_id,
-                                          payload, retry_count, occurred_at)
-                VALUES (%s, 'synthetic.recovery', 'test', 'synthetic', '{}', 5,
+                                          payload_enc, retry_count, occurred_at)
+                VALUES (%s, 'synthetic.recovery', 'test', 'synthetic', %s, 5,
                         NOW() - INTERVAL '2 hours');
-            """, (event_id,))
+            """, (event_id, encrypt_field("outbox_events", "payload", event_id, {})))
         conn.commit()
     route = f"/api/v1/admin/outbox/{event_id}/retry"
     assert client.get("/api/v1/admin/outbox/health").status_code == 403

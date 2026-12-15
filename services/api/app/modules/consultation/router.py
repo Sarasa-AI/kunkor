@@ -15,7 +15,6 @@ from typing import Any, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, model_validator
 
 from app.ai.provider import DeterministicRuleFallbackPlanner, NineRouterProvider
@@ -377,26 +376,18 @@ def get_student_profile(
     student_id: UUID = Depends(require_student_access),
 ) -> dict[str, Any]:
     """Retrieve basic profile details and active plan status for authenticated student."""
+    from app.modules.identity.service import IdentityService
+
     test_mode = settings.ENVIRONMENT.lower() in ("test", "testing")
     with get_db_connection(test=test_mode) as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """
-                SELECT id, telegram_chat_id, telegram_username, first_name, created_at
-                FROM students
-                WHERE id = %s;
-                """,
-                (student_id,),
-            )
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Student not found.",
-                )
-
-            active_plan = ConsultationRepository.get_active_study_plan(conn, student_id)
-            data = dict(row)
-            data["has_active_plan"] = active_plan is not None
-            data["active_revision_no"] = active_plan["revision_no"] if active_plan else None
-            return data
+        student = IdentityService().get_student_profile(conn, student_id)
+        active_plan = ConsultationRepository.get_active_study_plan(conn, student_id)
+        return {
+            "id": student["id"],
+            "telegram_chat_id": student["telegram_chat_id"],
+            "telegram_username": student["telegram_username"],
+            "first_name": student["first_name"],
+            "created_at": student["created_at"],
+            "has_active_plan": active_plan is not None,
+            "active_revision_no": active_plan["revision_no"] if active_plan else None,
+        }

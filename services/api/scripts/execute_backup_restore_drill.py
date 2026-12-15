@@ -15,6 +15,7 @@ isolated, disposable loopback test databases:
 import json
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from app.core.field_encryption import InMemoryKeyProvider, KeyProvider, decrypt_field, encrypt_field
 from scripts.migrate import apply_migrations
 from scripts.migrate_check import require_test_database
 from scripts.verify_restore import fingerprint
@@ -68,11 +70,11 @@ def drop_database(base_dsn: str, dbname: str) -> None:
             )
 
 
-def seed_synthetic_data(db_url: str) -> dict[str, int]:
-    student_a = uuid4()
-    student_b = uuid4()
-    plan_a = uuid4()
-    plan_b = uuid4()
+def seed_synthetic_data(db_url: str, *, provider: KeyProvider) -> dict[str, int]:
+    student_a, student_b = uuid4(), uuid4()
+    intake_a, intake_b = uuid4(), uuid4()
+    plan_a, plan_b = uuid4(), uuid4()
+    event_a, event_b = uuid4(), uuid4()
     now = datetime.now(timezone.utc)
 
     with psycopg.connect(db_url) as conn:
@@ -81,36 +83,62 @@ def seed_synthetic_data(db_url: str) -> dict[str, int]:
             cur.execute(
                 """
                 INSERT INTO students (
-                    id, telegram_chat_id, telegram_user_id, first_name, created_at, updated_at
+                    id, telegram_chat_id, telegram_user_id, first_name_enc, created_at, updated_at
                 )
-                VALUES (%s, 111111101, 111111101, 'دانش‌آموز الف', %s, %s),
-                       (%s, 111111102, 111111102, 'دانش‌آموز ب', %s, %s);
+                VALUES (%s, 111111101, 111111101, %s, %s, %s),
+                       (%s, 111111102, 111111102, %s, %s, %s);
                 """,
-                (student_a, now, now, student_b, now, now),
+                (
+                    student_a,
+                    encrypt_field("students", "first_name", student_a, "دانش‌آموز الف",
+                                  provider=provider),
+                    now, now, student_b,
+                    encrypt_field("students", "first_name", student_b, "دانش‌آموز ب",
+                                  provider=provider),
+                    now, now,
+                ),
             )
 
             # 2. Intake sessions
             cur.execute(
                 """
                 INSERT INTO intake_sessions
-                    (student_id, current_step, slots, is_completed, created_at)
-                VALUES (%s, 'completed',
-                        '{"stage_code": "konkur", "grade": "G12"}'::jsonb, TRUE, %s),
-                       (%s, 'completed',
-                        '{"stage_code": "upper_secondary", "grade": "G10"}'::jsonb, TRUE, %s);
+                    (id, student_id, current_step, slots_enc, is_completed, created_at)
+                VALUES (%s, %s, 'completed', %s, TRUE, %s),
+                       (%s, %s, 'completed', %s, TRUE, %s);
                 """,
-                (student_a, now, student_b, now),
+                (
+                    intake_a, student_a,
+                    encrypt_field("intake_sessions", "slots", intake_a,
+                                  {"stage_code": "konkur", "grade": "G12"}, provider=provider),
+                    now, intake_b, student_b,
+                    encrypt_field("intake_sessions", "slots", intake_b,
+                                  {"stage_code": "upper_secondary", "grade": "G10"},
+                                  provider=provider),
+                    now,
+                ),
             )
 
             # 3. Study plans
             cur.execute(
                 """
                 INSERT INTO study_plans
-                    (id, student_id, revision_no, stage_code, status, intake_slots, created_at)
-                VALUES (%s, %s, 1, 'konkur', 'active', '{"grade": "G12"}'::jsonb, %s),
-                       (%s, %s, 1, 'upper_secondary', 'active', '{"grade": "G10"}'::jsonb, %s);
+                    (id, student_id, revision_no, stage_code, status, intake_slots_enc,
+                     raw_proposal_enc, created_at)
+                VALUES (%s, %s, 1, 'konkur', 'active', %s, %s, %s),
+                       (%s, %s, 1, 'upper_secondary', 'active', %s, %s, %s);
                 """,
-                (plan_a, student_a, now, plan_b, student_b, now),
+                (
+                    plan_a, student_a,
+                    encrypt_field("study_plans", "intake_slots", plan_a, {"grade": "G12"},
+                                  provider=provider),
+                    encrypt_field("study_plans", "raw_proposal", plan_a, {}, provider=provider),
+                    now, plan_b, student_b,
+                    encrypt_field("study_plans", "intake_slots", plan_b, {"grade": "G10"},
+                                  provider=provider),
+                    encrypt_field("study_plans", "raw_proposal", plan_b, {}, provider=provider),
+                    now,
+                ),
             )
 
             # 4. Study plan items
@@ -143,13 +171,20 @@ def seed_synthetic_data(db_url: str) -> dict[str, int]:
             cur.execute(
                 """
                 INSERT INTO outbox_events
-                    (student_id, event_type, aggregate_type, aggregate_id, payload, occurred_at)
-                VALUES (%s, 'STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s,
-                        '{"chat_id": 111111101}'::jsonb, %s),
-                       (%s, 'STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s,
-                        '{"chat_id": 111111102}'::jsonb, %s);
+                    (id, student_id, event_type, aggregate_type, aggregate_id,
+                     payload_enc, occurred_at)
+                VALUES (%s, %s, 'STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s, %s, %s),
+                       (%s, %s, 'STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s, %s, %s);
                 """,
-                (student_a, str(plan_a), now, student_b, str(plan_b), now),
+                (
+                    event_a, student_a, str(plan_a),
+                    encrypt_field("outbox_events", "payload", event_a, {"chat_id": 111111101},
+                                  provider=provider),
+                    now, event_b, student_b, str(plan_b),
+                    encrypt_field("outbox_events", "payload", event_b, {"chat_id": 111111102},
+                                  provider=provider),
+                    now,
+                ),
             )
 
             # 7. Idempotency keys
@@ -347,8 +382,11 @@ def execute_drill() -> dict:
             f"Expected at least 5 migrations applied, got {applied_migrations}"
         )
 
-        # Step 3: Seed representative synthetic data
-        seed_stats = seed_synthetic_data(source_url)
+        # The seed and restore checks share a per-run, in-memory synthetic key.
+        # Running the drill as a subprocess never requires application key material.
+        kid = "kunkor-field-v1:backup-drill"
+        provider = InMemoryKeyProvider({kid: secrets.token_bytes(32)}, kid)
+        seed_stats = seed_synthetic_data(source_url, provider=provider)
 
         # Step 4: Dump source database using pg_dump
         dump_file = Path(temp_dir) / "kunkor_source.dump"
@@ -375,10 +413,13 @@ def execute_drill() -> dict:
         # Step 7: Verify runtime functionality on restored database
         with psycopg.connect(target_url) as conn:
             with conn.cursor() as cur:
-                # Query students
-                cur.execute("SELECT COUNT(*) FROM students;")
-                student_count = cur.fetchone()
-                assert student_count is not None and student_count[0] == 2
+                # Read and authenticate restored ciphertext with its original row ID.
+                cur.execute("SELECT id, first_name_enc FROM students ORDER BY telegram_chat_id")
+                student_names = [
+                    decrypt_field("students", "first_name", student_id, envelope, provider=provider)
+                    for student_id, envelope in cur.fetchall()
+                ]
+                assert student_names == ["دانش‌آموز الف", "دانش‌آموز ب"]
 
                 # Query study plans
                 cur.execute("SELECT COUNT(*) FROM study_plans;")

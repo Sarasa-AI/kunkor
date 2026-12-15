@@ -1,7 +1,7 @@
 # Phase 6 — Security Follow-Up Register
 
 **Status:** Active  
-**As of:** Commit `c608106` + `TASK-S4-01a` (local candidate, not yet merged)
+**As of:** `8e5884c` (`TASK-S4-01a` merged) + local `TASK-S4-01b` candidate
 **Governing Standard:** ADR-0005, D-11 Principle 4 (Defense-in-Depth)
 
 > **Closure rule.** An item is only `CLOSED` when a committed regression test or a
@@ -21,6 +21,7 @@
 | 5 | **P2 (Medium)** | **Production Role & Effective Privilege Verification** | In staging/production the role may not exist, or may hold excessive grants; non-superuser execution was not proven. | **PARTIAL.** `scripts/runtime_roles.sql` now fails closed unless two fresh unprivileged roles exist, and `tests/test_runtime_role_isolation.py` proves on isolated PG16 that the runtime role succeeds on the real write paths and is denied superuser, DDL, `DELETE`, audit mutation, and the erasure boundary, while the operator can file an authorization and execute one erasure. **Still OPEN:** verification against the *actual* production cluster and its role catalogue. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
 | 6 | **P3 (Low)** | **Formal Threat Model (STRIDE/LINDDUN)** | Architecture references security principles (D-11) and ADRs, but lacks structured threat model documenting assets, threat actors, attack vectors, and mitigations. | Produce formal threat model document for consultation, planning, and retention subsystems using STRIDE/LINDDUN methodology. | ❌ No | ❌ No | ⚠️ Recommended |
 | 7 | **P1 (High)** | **Incomplete Student Erasure Coverage** | Student erasure did not clear `ai_daily_usage.scope_key = 'student:<uuid>'`, which has no foreign key and therefore survived as a durable per-student pseudo-identifier. Transport deduplication markers (`student_id IS NULL`) could also retain the subject UUID and message text in `response_body`. Separately, audit redaction could never succeed, so erasing any student that owned a `student.identity.created` event raised `42501` and rolled back. | **CLOSED** in `0014_erasure_coverage`: the erasure function deletes the per-student quota counter, scrubs subject references out of transport dedup payloads while keeping the markers, and the append-only guard now permits the sanctioned audit redaction and student-linked history removal inside the authorized transaction. `tests/test_erasure_coverage.py` asserts a zero-row result for the complete inventory. | ❌ No | ⚠️ Recommended | ✅ **Yes** |
+| 8 | **P1 (High)** | **Student Field Encryption** | A database snapshot can expose private intake and messages. | **PARTIAL:** Tier A/B application encryption; production key custody, storage/media controls and deployment verification remain open. | ❌ No | ⚠️ Review | ✅ **Yes** |
 
 ---
 
@@ -84,6 +85,7 @@
 | 5. Role Verification | **PARTIAL** | DevOps / Engineering | Next Sprint | Proven on isolated PG16; production cluster inspection **OPEN** |
 | 6. Formal Threat Model | **OPEN** — Not Started | Security Lead | Phase 8 | Authored by a human security owner |
 | 7. Student Erasure Coverage | **CLOSED** (`0014_erasure_coverage`) | Engineering | — | `scope_key`, dedup payload, audit redaction; zero-row proof |
+| 8. Student Field Encryption | **PARTIAL** | Engineering / DevOps | Before deployment | Local design in [TASK-S4-01b](reports/TASK_S4_01B_FIELD_ENCRYPTION.md); production key custody, cutover and restore are **UNTESTED** |
 
 ### Item 7: Incomplete Student Erasure Coverage — **CLOSED**
 - **Priority:** P1 (High)
@@ -95,3 +97,11 @@
   4. `study_plan_items` was pruned through a join on the plan rather than on the item's own `student_id`.
 - **Resolution:** the erasure now removes the per-student quota counter, scrubs subject references from transport dedup payloads while preserving the marker rows, and the guard permits exactly two sanctioned mutations inside an authorized transaction: redaction of `audit_events` subject columns, and deletion of student-owned append-only history. The revoke-then-grant on `retention_erasure_authorizations` was replaced with a delete inside the erasure transaction, so no reusable credential or linkable ledger row survives.
 - **Proof:** `tests/test_erasure_coverage.py` asserts a zero count across the full 14-probe inventory after erasure, that global aggregates and other students are untouched, that the receipt keeps its non-identifying envelope, that an unauthorized caller reaches none of it, and that a rolled-back erasure leaves the counter intact.
+
+### Item 8: Student Field Encryption — **PARTIAL**
+
+- **Tier A:** `students.first_name`, `students.telegram_username`, `daily_progress_logs.student_notes`, `outbox_events.payload`.
+- **Tier B:** `intake_sessions.slots`, `study_plans.intake_slots`, `study_plans.raw_proposal`.
+- **Tier C (operational plaintext):** Telegram `telegram_chat_id` and `telegram_user_id`, `grade`, `track`, `guardian_consent`, operational UUIDs, `ai_daily_usage.scope_key`, and `outbox_events.telegram_message_id`. These are not anonymous. HMAC-indexed pseudonymization of Telegram IDs (with a separate reversible routing value) is a deferred option, not implemented by this task. No phone-number collection.
+- **Boundary:** The application holds the keys. A database-only logical read does not expose the seven protected fields after 0016; this does not protect against compromised application credentials/key custody, residual copies in old heap pages/WAL/snapshots, or authorized API reads. Normal database logging must not capture plaintext parameters during expansion/backfill. Production key custody (D-05), backup/key retention, storage encryption, residual-media handling and deployment verification remain **OPEN**.
+- **Evidence and cutover procedure:** [TASK-S4-01b](reports/TASK_S4_01B_FIELD_ENCRYPTION.md).

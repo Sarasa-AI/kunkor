@@ -15,6 +15,7 @@ import psycopg
 import pytest
 
 from app.core.db import get_connection_string
+from app.core.field_encryption import encrypt_field
 from app.engines.plan_diff import compute_plan_diff, summarize_diff
 
 # --- Pure structural diff -------------------------------------------------------
@@ -116,9 +117,12 @@ async def test_superseded_plan_and_items_are_immutable():
         tg = int(str(uuid.uuid4().int)[:9])
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO students (id, telegram_chat_id, telegram_user_id, first_name) "
+                "INSERT INTO students (id, telegram_chat_id, telegram_user_id, first_name_enc) "
                 "VALUES (%s, %s, %s, %s)",
-                (student_id, tg, tg, "immutability"),
+                (
+                    student_id, tg, tg,
+                    encrypt_field("students", "first_name", student_id, "immutability"),
+                ),
             )
         plan_v1 = uuid.uuid4()
         service.repo.save_study_plan(
@@ -225,9 +229,12 @@ def test_cross_tenant_plan_supersession_is_isolated():
             tg = int(str(uuid.uuid4().int)[:9])
             with conn.cursor() as cur:
                 cur.execute(
-                    "INSERT INTO students (id, telegram_chat_id, telegram_user_id, first_name) "
+                    "INSERT INTO students (id, telegram_chat_id, telegram_user_id, first_name_enc) "
                     "VALUES (%s, %s, %s, %s)",
-                    (student_id, tg, tg, label),
+                    (
+                        student_id, tg, tg,
+                        encrypt_field("students", "first_name", student_id, label),
+                    ),
                 )
             service.repo.save_study_plan(
                 conn=conn,

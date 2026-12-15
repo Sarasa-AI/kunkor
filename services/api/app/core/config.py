@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.deployment import normalize_environment, validate_production_database_url
@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     TELEGRAM_DELIVERY_ENABLED: bool = False
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_WEBHOOK_SECRET: str = ""
+
+    # Field keys are explicit and must be shared by the API and worker.
+    KUNKOR_FIELD_KEYS: dict[str, SecretStr] = Field(default_factory=dict, repr=False, exclude=True)
+    KUNKOR_FIELD_KEY_CURRENT: str = ""
 
     # Admin & Operations configuration (Phase 5)
     ADMIN_API_KEY: str = ""

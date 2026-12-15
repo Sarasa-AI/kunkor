@@ -10,6 +10,7 @@ import pytest
 from psycopg.rows import dict_row
 
 from app.core.db import get_db_connection
+from app.core.field_encryption import encrypt_field
 from scripts.student_retention import (
     check_student_activity_age,
     create_retention_authorization,
@@ -23,6 +24,8 @@ def _seed_test_student(conn, inactive_days: int = 100):
     student_id = uuid4()
     plan_id = uuid4()
     item_id = uuid4()
+    intake_id = uuid4()
+    event_id = uuid4()
     old_date = datetime.now(timezone.utc) - timedelta(days=inactive_days)
     unique_chat_id = random.randint(100000000, 999999999)
 
@@ -31,29 +34,36 @@ def _seed_test_student(conn, inactive_days: int = 100):
         cur.execute(
             """
             INSERT INTO students
-                (id, telegram_chat_id, telegram_user_id, first_name, created_at, updated_at)
-            VALUES (%s, %s, %s, 'Synthetic Test Student', %s, %s);
+                (id, telegram_chat_id, telegram_user_id, first_name_enc, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s);
             """,
-            (student_id, unique_chat_id, unique_chat_id, old_date, old_date),
+            (student_id, unique_chat_id, unique_chat_id,
+             encrypt_field("students", "first_name", student_id, "Synthetic Test Student"),
+             old_date, old_date),
         )
 
         # Intake session
         cur.execute(
             """
             INSERT INTO intake_sessions
-                (student_id, current_step, slots, is_completed, created_at, updated_at)
-            VALUES (%s, 'completed', '{"stage_code": "konkur"}'::jsonb, TRUE, %s, %s);
+                (id, student_id, current_step, slots_enc, is_completed, created_at, updated_at)
+            VALUES (%s, %s, 'completed', %s, TRUE, %s, %s);
             """,
-            (student_id, old_date, old_date),
+            (intake_id, student_id,
+             encrypt_field("intake_sessions", "slots", intake_id, {"stage_code": "konkur"}),
+             old_date, old_date),
         )
 
         # Study plan
         cur.execute(
             """
-            INSERT INTO study_plans (id, student_id, revision_no, stage_code, status, created_at)
-            VALUES (%s, %s, 1, 'konkur', 'active', %s);
+            INSERT INTO study_plans (id, student_id, revision_no, stage_code, status, created_at,
+                                     intake_slots_enc, raw_proposal_enc)
+            VALUES (%s, %s, 1, 'konkur', 'active', %s, %s, %s);
             """,
-            (plan_id, student_id, old_date),
+            (plan_id, student_id, old_date,
+             encrypt_field("study_plans", "intake_slots", plan_id, {}),
+             encrypt_field("study_plans", "raw_proposal", plan_id, {})),
         )
 
         # Study plan item
@@ -82,10 +92,12 @@ def _seed_test_student(conn, inactive_days: int = 100):
         cur.execute(
             """
             INSERT INTO outbox_events
-                (student_id, event_type, aggregate_type, aggregate_id, payload, occurred_at)
-            VALUES (%s, 'STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s, '{}'::jsonb, %s);
+                (id, student_id, event_type, aggregate_type, aggregate_id,
+                 payload_enc, occurred_at)
+            VALUES (%s, %s, 'STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s, %s, %s);
             """,
-            (student_id, str(plan_id), old_date),
+            (event_id, student_id, str(plan_id),
+             encrypt_field("outbox_events", "payload", event_id, {}), old_date),
         )
 
         # Idempotency key

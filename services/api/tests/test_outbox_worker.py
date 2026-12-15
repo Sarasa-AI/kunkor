@@ -4,6 +4,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 
+from app.core.field_encryption import encrypt_field
 from app.workers.outbox_worker import process_pending_outbox_events
 
 TEST_DB_URL = os.getenv(
@@ -19,19 +20,22 @@ def isolate_synthetic_outbox():
     yield
 
 
+def _seed_event(
+    conn, event_type, aggregate_type, aggregate_id, payload, *, student_id=None, retry_count=0
+):
+    event_id = uuid4()
+    conn.execute(
+        "INSERT INTO outbox_events (id, event_type, aggregate_type, aggregate_id, payload_enc, "
+        "student_id, retry_count) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (event_id, event_type, aggregate_type, aggregate_id,
+         encrypt_field("outbox_events", "payload", event_id, payload), student_id, retry_count),
+    )
+    return event_id
+
+
 def test_outbox_worker_processes_events():
     with psycopg.connect(TEST_DB_URL) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id;
-                """,
-                ("user.registered", "user", "u-12345", '{"role": "student"}'),
-            )
-            event_id = cur.fetchone()[0]
-        conn.commit()
+        event_id = _seed_event(conn, "user.registered", "user", "u-12345", {"role": "student"})
 
     # Process events in test database
     processed = process_pending_outbox_events(limit=10, test=True)
@@ -48,19 +52,9 @@ def test_outbox_worker_processes_events():
 
 def test_outbox_worker_dead_letters_after_max_retries():
     with psycopg.connect(TEST_DB_URL) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO outbox_events (
-                    event_type, aggregate_type, aggregate_id, payload, retry_count
-                )
-                VALUES (%s, %s, %s, %s, 5)
-                RETURNING id;
-                """,
-                ("poison.pill", "test", "p-999", '{"invalid": true}'),
-            )
-            poison_id = cur.fetchone()[0]
-        conn.commit()
+        poison_id = _seed_event(
+            conn, "poison.pill", "test", "p-999", {"invalid": True}, retry_count=5,
+        )
 
     # Process events; event with retry_count >= MAX_RETRIES must not be processed
     process_pending_outbox_events(limit=10, test=True)
@@ -129,12 +123,10 @@ def test_disabled_delivery_stays_pending(monkeypatch):
 
     monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", False)
     with psycopg.connect(TEST_DB_URL) as conn:
-        row = conn.execute(
-            "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) "
-            "VALUES ('TELEGRAM_MESSAGE_REQUESTED', 'test', 'disabled', "
-            '\'{"telegram_chat_id":123,"message_text":"synthetic"}\') RETURNING id'
-        ).fetchone()
-        event_id = row[0]
+        event_id = _seed_event(
+            conn, "TELEGRAM_MESSAGE_REQUESTED", "test", "disabled",
+            {"telegram_chat_id": 123, "message_text": "synthetic"},
+        )
     process_pending_outbox_events(limit=1000, test=True)
     with psycopg.connect(TEST_DB_URL) as conn:
         row = conn.execute(
@@ -147,11 +139,10 @@ def test_failed_delivery_backoff_then_accepted(monkeypatch):
     from app.workers import outbox_worker
 
     with psycopg.connect(TEST_DB_URL) as conn:
-        event_id = conn.execute(
-            "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) "
-            "VALUES ('TELEGRAM_MESSAGE_REQUESTED', 'test', 'retry', "
-            '\'{"telegram_chat_id":123,"message_text":"synthetic"}\') RETURNING id'
-        ).fetchone()[0]
+        event_id = _seed_event(
+            conn, "TELEGRAM_MESSAGE_REQUESTED", "test", "retry",
+            {"telegram_chat_id": 123, "message_text": "synthetic"},
+        )
 
     def fail(chat_id, text):
         raise RuntimeError("synthetic timeout")
@@ -215,11 +206,10 @@ def test_telegram_rejection_classification(monkeypatch, caplog, http_status, ret
 
     monkeypatch.setattr(telegram.httpx, "post", reject)
     with psycopg.connect(TEST_DB_URL) as conn:
-        event_id = conn.execute(
-            "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) "
-            "VALUES ('TELEGRAM_MESSAGE_REQUESTED', 'test', 'reject', %s::jsonb) RETURNING id",
-            ('{"telegram_chat_id":123,"message_text":"synthetic"}',),
-        ).fetchone()[0]
+        event_id = _seed_event(
+            conn, "TELEGRAM_MESSAGE_REQUESTED", "test", "reject",
+            {"telegram_chat_id": 123, "message_text": "synthetic"},
+        )
 
     assert process_pending_outbox_events(test=True) == 0
     with psycopg.connect(TEST_DB_URL) as conn:
@@ -237,19 +227,17 @@ def test_locked_event_is_skipped_and_recovered_after_rollback(monkeypatch, caplo
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=1000")
     marker = "synthetic-private-aggregate"
     with psycopg.connect(TEST_DB_URL) as conn:
-        first, second = conn.execute(
-            "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload) "
-            "VALUES ('test.event', 'test', %s, '{}'), ('test.event', 'test', 'other', '{}') "
-            "RETURNING id",
-            (marker,),
-        ).fetchall()
+        first = _seed_event(conn, "test.event", "test", marker, {})
+        second = _seed_event(conn, "test.event", "test", "other", {})
 
     with psycopg.connect(TEST_DB_URL) as interrupted_worker:
-        interrupted_worker.execute("SELECT id FROM outbox_events WHERE id = %s FOR UPDATE", first)
+        interrupted_worker.execute(
+            "SELECT id FROM outbox_events WHERE id = %s FOR UPDATE", (first,)
+        )
         with caplog.at_level("INFO", logger="outbox-worker"):
             assert process_pending_outbox_events(test=True) == 1
         assert interrupted_worker.execute(
-            "SELECT processed_at IS NOT NULL FROM outbox_events WHERE id = %s", second
+            "SELECT processed_at IS NOT NULL FROM outbox_events WHERE id = %s", (second,)
         ).fetchone() == (True,)
         interrupted_worker.rollback()
     with caplog.at_level("INFO", logger="outbox-worker"):
@@ -266,12 +254,10 @@ def test_worker_defers_student_lock_conflict_without_consuming_retry():
             "RETURNING id",
             (chat_id, chat_id),
         ).fetchone()[0]
-        event_id = conn.execute(
-            "INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload, "
-            "student_id, retry_count) "
-            "VALUES ('STUDY_PLAN_DELIVERY_REQUESTED', 'study_plan', %s, '{}', %s, 4) RETURNING id",
-            (str(uuid4()), student_id),
-        ).fetchone()[0]
+        event_id = _seed_event(
+            conn, "STUDY_PLAN_DELIVERY_REQUESTED", "study_plan", str(uuid4()), {},
+            student_id=student_id, retry_count=4,
+        )
 
     with psycopg.connect(TEST_DB_URL) as erasure:
         erasure.execute("SELECT id FROM students WHERE id = %s FOR UPDATE", (student_id,))

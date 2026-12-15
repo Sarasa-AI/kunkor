@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.db import get_connection_string
+from app.core.field_encryption import decrypt_field
 from app.main import app
 from app.modules.consultation.repository import ConsultationRepository
 from app.modules.consultation.service import ConsultationService
@@ -252,7 +253,7 @@ async def test_multi_day_progress_reporting_and_revision_flow(revision_clock):
             cur.execute(
                 """
                 SELECT id, student_id, plan_id, revision_no, completed_units,
-                       missed_units, duration_spent_minutes, completion_rate, student_notes
+                       missed_units, duration_spent_minutes, completion_rate, student_notes_enc
                 FROM daily_progress_logs
                 WHERE id = %s;
                 """,
@@ -267,7 +268,9 @@ async def test_multi_day_progress_reporting_and_revision_flow(revision_clock):
             assert "konkur_chem_g12_ch1" in prog_row[5]
             assert prog_row[6] == 90
             assert float(prog_row[7]) == 50.0
-            assert prog_row[8] == "good progress"
+            assert decrypt_field(
+                "daily_progress_logs", "student_notes", prog_row[0], prog_row[8]
+            ) == "good progress"
 
             # 2. Rev 1 is now superseded
             cur.execute(
@@ -328,14 +331,14 @@ async def test_multi_day_progress_reporting_and_revision_flow(revision_clock):
             # revision queues its revision event. Delivery itself stays disabled in tests
             # (TELEGRAM_DELIVERY_ENABLED=False), so assert the durable queued state.
             cur.execute(
-                "SELECT event_type, payload FROM outbox_events "
+                "SELECT id, payload_enc FROM outbox_events "
                 "WHERE student_id = %s AND aggregate_type = 'study_plan';",
                 (student_id,),
             )
             study_plan_events = cur.fetchall()
             assert len(study_plan_events) == 2
-            for _, payload in study_plan_events:
-                assert payload is not None
+            for event_id, ciphertext in study_plan_events:
+                assert decrypt_field("outbox_events", "payload", event_id, ciphertext) is not None
 
 
 @pytest.mark.asyncio
@@ -363,11 +366,12 @@ async def test_append_only_protection_on_daily_progress_logs():
         )
         conn.commit()
 
-        # 2. Attempt UPDATE -> must raise psycopg.Error
+        # 2. Ordinary history changes are blocked even for the test table owner,
+        # which may only update ciphertext as part of key maintenance.
         with conn.cursor() as cur:
             with pytest.raises(psycopg.Error) as exc_info:
                 cur.execute(
-                    "UPDATE daily_progress_logs SET student_notes = 'tampered' WHERE id = %s;",
+                    "UPDATE daily_progress_logs SET duration_spent_minutes = 5 WHERE id = %s;",
                     (log_id,),
                 )
             assert "append-only" in str(exc_info.value)

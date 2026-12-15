@@ -6,9 +6,16 @@ differently from the merge gate. ``KUNKOR_ENV_FILE`` is set to an empty value *b
 ``app.core.config`` is imported, which makes ``Settings.ENV_FILE`` resolve to ``None``.
 """
 
+import json
 import os
+from base64 import b64encode
 
 os.environ["KUNKOR_ENV_FILE"] = ""
+# Never use a developer's real keys. A stable synthetic key also works in child processes.
+_TEST_FIELD_KID = "kunkor-field-v1:test-1"
+_TEST_FIELD_KEY = b64encode(bytes(range(32))).decode()
+os.environ["KUNKOR_FIELD_KEYS"] = json.dumps({_TEST_FIELD_KID: _TEST_FIELD_KEY})
+os.environ["KUNKOR_FIELD_KEY_CURRENT"] = _TEST_FIELD_KID
 
 import pytest  # noqa: E402
 
@@ -23,9 +30,43 @@ TEST_DB_URL = os.getenv(
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_database():
+    from pydantic import SecretStr
+
+    from app.core.config import settings
+
     require_test_database(TEST_DB_URL)
-    apply_migrations(TEST_DB_URL)
-    yield
+    # The scorecard embeds pytest after importing the Settings singleton.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "KUNKOR_FIELD_KEYS", {_TEST_FIELD_KID: SecretStr(_TEST_FIELD_KEY)})
+        patch.setattr(settings, "KUNKOR_FIELD_KEY_CURRENT", _TEST_FIELD_KID)
+        apply_migrations(TEST_DB_URL)
+        yield
+
+
+@pytest.fixture
+def private_database():
+    """Create, never reuse, a UUID-named database on the explicit test host."""
+    from uuid import uuid4
+
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    test_dsn = os.environ["TEST_DATABASE_URL"]
+    require_test_database(test_dsn)
+    info = conninfo_to_dict(test_dsn)
+    assert info["host"] in {"localhost", "127.0.0.1", "::1"}
+    name = f"kunkor_migration_{uuid4().hex}_test"
+    admin_dsn = make_conninfo(test_dsn, dbname="postgres")
+    dsn = make_conninfo(test_dsn, dbname=name)
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield dsn
+    finally:
+        # Only this fixture's fresh database is removed; never terminate connections.
+        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
 
 
 @pytest.fixture

@@ -6,8 +6,10 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
+from psycopg import sql
 
 from app.core.db import get_db_connection
+from app.core.field_encryption import legacy_columns, restore_fields
 from app.engines.catalog import catalog_from_resources, get_resources_for_stage
 from app.engines.validator import DeterministicValidationError, DeterministicValidator
 from app.modules.consultation.repository import ConsultationRepository
@@ -43,8 +45,13 @@ def _deliver_current_plan(event: dict, conn: psycopg.Connection[Any]) -> int | N
     ).fetchone()
     if not student or payload.get("telegram_chat_id") != student["telegram_chat_id"]:
         return None
+    legacy = legacy_columns(conn, "study_plans")
     plan_row = conn.execute(
-        "SELECT * FROM study_plans WHERE id = %s AND student_id = %s FOR SHARE",
+        sql.SQL(
+            "SELECT id, stage_code, status, revision_no, engine_version, rule_set_version, "
+            "created_at, intake_slots_enc{} "
+            "FROM study_plans WHERE id = %s AND student_id = %s FOR SHARE"
+        ).format(sql.SQL(", intake_slots" if legacy else "")),
         (plan_id, student_id),
     ).fetchone()
     if not plan_row or plan_row["status"] != "active":
@@ -57,6 +64,8 @@ def _deliver_current_plan(event: dict, conn: psycopg.Connection[Any]) -> int | N
     ).fetchall()
     if not items:
         return None
+    # Authentication failures must reach the retry handler, not stale-plan suppression.
+    restore_fields(plan_row, "study_plans", "intake_slots")
     resource_ids = [item["resource_version_id"] for item in items]
     try:
         # Legacy identifiers absent from the owner catalog cannot be trusted.
@@ -133,17 +142,21 @@ MAX_RETRIES = 5
 def process_pending_outbox_events(limit: int = 50, test: bool = False) -> int:
     with get_db_connection(test=test) as conn:
         with conn.transaction():
+            legacy = legacy_columns(conn, "outbox_events")
             with conn.cursor() as cur:
                 cur.execute(
-                    """
-                    SELECT id, student_id, event_type, aggregate_type, aggregate_id,
-                           payload, retry_count
-                    FROM outbox_events
-                    WHERE processed_at IS NULL AND retry_count < %s AND next_attempt_at <= NOW()
-                    ORDER BY occurred_at ASC
-                    LIMIT %s
-                    FOR UPDATE SKIP LOCKED;
-                    """,
+                    sql.SQL(
+                        """
+                        SELECT id, student_id, event_type, aggregate_type, aggregate_id,
+                               retry_count, payload_enc{}
+                        FROM outbox_events
+                        WHERE processed_at IS NULL AND retry_count < %s
+                          AND next_attempt_at <= NOW()
+                        ORDER BY occurred_at ASC
+                        LIMIT %s
+                        FOR UPDATE SKIP LOCKED;
+                        """
+                    ).format(sql.SQL(", payload" if legacy else "")),
                     (MAX_RETRIES, limit),
                 )
                 rows = cur.fetchall()
@@ -152,16 +165,24 @@ def process_pending_outbox_events(limit: int = 50, test: bool = False) -> int:
 
                 processed_count = 0
                 for row in rows:
-                    event_data = dict(row)
-                    if isinstance(event_data.get("payload"), str):
-                        try:
-                            event_data["payload"] = json.loads(event_data["payload"])
-                        except Exception:
-                            pass
-
                     try:
                         with conn.transaction():
-                            # Keep ownership and delivery checks in the row-locking transaction.
+                            # Only claimed, due delivery events need the payload. Keep decryption
+                            # and ownership checks inside the row-locking transaction.
+                            event_data = dict(row)
+                            if (
+                                row["event_type"] in EDUCATIONAL_DELIVERY_EVENTS
+                                or row["event_type"] == "TELEGRAM_MESSAGE_REQUESTED"
+                            ):
+                                restore_fields(event_data, "outbox_events", "payload")
+                                if isinstance(event_data["payload"], str):
+                                    try:
+                                        event_data["payload"] = json.loads(event_data["payload"])
+                                    except ValueError:
+                                        pass
+                            else:
+                                event_data.pop("payload_enc")
+                                event_data.pop("payload", None)
                             message_id = publish_to_queue(event_data, conn)
                             cur.execute(
                                 """

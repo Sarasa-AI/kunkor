@@ -8,6 +8,8 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
+from app.core.field_encryption import legacy_columns, restore_fields
+
 
 class OperationsRepository:
     """PostgreSQL data access layer for admin operations and entitlements."""
@@ -50,10 +52,18 @@ class OperationsRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        legacy_names = ""
+        if legacy_columns(conn, "students"):
+            legacy_names = (
+                ", CASE WHEN s.telegram_username_enc IS NULL THEN s.telegram_username END"
+                " AS telegram_username"
+                ", CASE WHEN s.first_name_enc IS NULL THEN s.first_name END AS first_name"
+            )
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
-                SELECT s.id, s.telegram_chat_id, s.telegram_username, s.first_name,
+                f"""
+                SELECT s.id, s.telegram_chat_id,
+                       s.telegram_username_enc, s.first_name_enc{legacy_names},
                        s.created_at, s.updated_at,
                        p.revision_no as active_revision_no,
                        p.stage_code as active_stage_code
@@ -64,35 +74,43 @@ class OperationsRepository:
                 """,
                 (limit, offset),
             )
-            return [dict(r) for r in cur.fetchall()]
+            return [
+                restore_fields(row, "students", "telegram_username", "first_name")
+                for row in cur.fetchall()
+            ]
 
     @staticmethod
     def get_student_plans(
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> list[dict[str, Any]]:
+        legacy_proposal = (
+            ", CASE WHEN raw_proposal_enc IS NULL THEN raw_proposal END AS raw_proposal"
+            if legacy_columns(conn, "study_plans") else ""
+        )
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, student_id, revision_no, stage_code, status,
-                       engine_version, rule_set_version, raw_proposal, created_at
+                       engine_version, rule_set_version, raw_proposal_enc{legacy_proposal},
+                       created_at
                 FROM study_plans
                 WHERE student_id = %s
                 ORDER BY revision_no DESC;
                 """,
                 (student_id,),
             )
-            plans = [dict(r) for r in cur.fetchall()]
+            plans = [restore_fields(row, "study_plans", "raw_proposal") for row in cur.fetchall()]
             for p in plans:
                 cur.execute(
                     """
                     SELECT id, item_order, resource_version_id, stage_code,
                            duration_minutes, prerequisites
                     FROM study_plan_items
-                    WHERE plan_id = %s
+                    WHERE plan_id = %s AND student_id = %s
                     ORDER BY item_order ASC;
                     """,
-                    (p["id"],),
+                    (p["id"], student_id),
                 )
                 p["items"] = [dict(r) for r in cur.fetchall()]
             return plans
@@ -102,19 +120,26 @@ class OperationsRepository:
         conn: psycopg.Connection[Any],
         student_id: UUID,
     ) -> list[dict[str, Any]]:
+        legacy_notes = (
+            ", CASE WHEN student_notes_enc IS NULL THEN student_notes END AS student_notes"
+            if legacy_columns(conn, "daily_progress_logs") else ""
+        )
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, student_id, plan_id, revision_no, completed_units,
                        missed_units, duration_spent_minutes, completion_rate,
-                       student_notes, created_at
+                       student_notes_enc{legacy_notes}, created_at
                 FROM daily_progress_logs
                 WHERE student_id = %s
                 ORDER BY created_at DESC;
                 """,
                 (student_id,),
             )
-            return [dict(r) for r in cur.fetchall()]
+            return [
+                restore_fields(row, "daily_progress_logs", "student_notes")
+                for row in cur.fetchall()
+            ]
 
     @staticmethod
     def get_feature_flags(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:

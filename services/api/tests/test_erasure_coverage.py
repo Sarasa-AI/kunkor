@@ -17,6 +17,7 @@ import pytest
 from psycopg.rows import dict_row
 
 from app.core.db import get_connection_string, get_db_connection
+from app.core.field_encryption import encrypt_field
 from scripts.student_retention import (
     create_retention_authorization,
     execute_student_erasure,
@@ -92,27 +93,34 @@ def _seed_full_student(conn, inactive_days: int = 200, operator: str = "coverage
     """Seed one student with at least one row in every student-linked relation."""
     student_id = uuid4()
     plan_id = uuid4()
+    intake_id = uuid4()
+    event_id = uuid4()
     old = datetime.now(timezone.utc) - timedelta(days=inactive_days)
     chat_id = random.randint(100000000, 999999999)
 
     cur = conn.cursor()
     cur.execute(
         """
-        INSERT INTO students (id, telegram_chat_id, telegram_user_id, telegram_username,
-                              first_name, created_at, updated_at)
-        VALUES (%s, %s, %s, 'covered_student', 'Covered', %s, %s)
+        INSERT INTO students (id, telegram_chat_id, telegram_user_id,
+                              telegram_username_enc, first_name_enc,
+                              created_at, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         """,
-        (student_id, chat_id, chat_id, old, old),
+        (student_id, chat_id, chat_id,
+         encrypt_field("students", "telegram_username", student_id, "covered_student"),
+         encrypt_field("students", "first_name", student_id, "Covered"), old, old),
     )
     cur.execute(
-        "INSERT INTO intake_sessions (student_id, current_step, is_completed, "
-        "created_at, updated_at) VALUES (%s, 'completed', TRUE, %s, %s)",
-        (student_id, old, old),
+        "INSERT INTO intake_sessions (id, student_id, current_step, is_completed, "
+        "created_at, updated_at, slots_enc) VALUES (%s, %s, 'completed', TRUE, %s, %s, %s)",
+        (intake_id, student_id, old, old, encrypt_field("intake_sessions", "slots", intake_id, {})),
     )
     cur.execute(
-        "INSERT INTO study_plans (id, student_id, revision_no, stage_code, status, created_at) "
-        "VALUES (%s, %s, 1, 'konkur', 'active', %s)",
-        (plan_id, student_id, old),
+        "INSERT INTO study_plans (id, student_id, revision_no, stage_code, status, created_at, "
+        "intake_slots_enc, raw_proposal_enc) "
+        "VALUES (%s, %s, 1, 'konkur', 'active', %s, %s, %s)",
+        (plan_id, student_id, old, encrypt_field("study_plans", "intake_slots", plan_id, {}),
+         encrypt_field("study_plans", "raw_proposal", plan_id, {})),
     )
     cur.execute(
         "INSERT INTO study_plan_items (plan_id, student_id, item_order, resource_version_id, "
@@ -125,11 +133,12 @@ def _seed_full_student(conn, inactive_days: int = 200, operator: str = "coverage
         (student_id, plan_id, old),
     )
     cur.execute(
-        "INSERT INTO outbox_events (student_id, event_type, aggregate_type, aggregate_id, "
-        "payload, occurred_at) VALUES (%s, 'TELEGRAM_MESSAGE_REQUESTED', 'telegram_update', "
-        "'42', %s::jsonb, %s)",
-        (student_id, json.dumps({"telegram_chat_id": chat_id, "message_text": "hello"}),
-         old),
+        "INSERT INTO outbox_events (id, student_id, event_type, aggregate_type, aggregate_id, "
+        "payload_enc, occurred_at) VALUES (%s, %s, 'TELEGRAM_MESSAGE_REQUESTED', "
+        "'telegram_update', '42', %s, %s)",
+        (event_id, student_id,
+         encrypt_field("outbox_events", "payload", event_id,
+                       {"telegram_chat_id": chat_id, "message_text": "hello"}), old),
     )
     cur.execute(
         "INSERT INTO entitlements (student_id, feature_key, is_granted, created_at) "
