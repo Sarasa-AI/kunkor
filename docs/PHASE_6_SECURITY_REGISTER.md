@@ -111,3 +111,39 @@
 - **Token accounting:** `ai_token_reservations` contains a student FK and operational counts, not prompts or provider identifiers. `0017` cascades reservation rows on erasure; `0014` still deletes the student aggregate while preserving the global aggregate. The routed model's input bound, accounting compatibility, and production privileges remain **UNTESTED** in the deployment environment.
 - **Outbox:** at-least-once attempt semantics do not eliminate a duplicate after provider acceptance but before database commit. A durable lease for live-but-hung workers is **DEFERRED** by owner decision. Revisit only if staging or production evidence warrants it. No production or live Telegram verification is implied.
 - **Evidence and rollout constraints:** [TASK-S4-02a](reports/TASK_S4_02A_TOKEN_CAPS_AND_WORKER_RECOVERY.md).
+
+### TASK-S4-03a: CI secret, dependency and workflow-lint gate — **PARTIAL**
+
+- **What is enforced now:** the `Secret & Dependency Scan` job fails on (a) any
+  unallowlisted secret in full git history (`gitleaks` 8.30.1, pinned release
+  asset verified by SHA-256), (b) any Python advisory or unresolvable requirement
+  in `services/api/requirements.txt` (`pip-audit` 2.9.0, `--strict` — pip-audit
+  has no severity filter, so every mapped advisory blocks), (c) any HIGH/CRITICAL
+  Node advisory in the production dependency set (`npm audit --omit=dev
+  --audit-level=high`), and (d) any `actionlint` 1.7.12 finding in the workflow
+  definitions.
+- **Pinned, never `latest`, never `gitleaks-action`:** the organization-owned
+  repository cannot use `gitleaks/gitleaks-action` without a commercial
+  `GITLEAKS_LICENSE`, so the workflow installs the pinned CLI release and verifies
+  the recorded SHA-256 before use. Checksums are recorded in `ci.yml` next to the
+  version and must be updated together.
+- **Current known advisories (measured, not ignored):** `apps/web` production
+  dependencies carry two **moderate** advisories — `next` via
+  `GHSA-7qx7-33qx-rqx2`, `GHSA-f3mh-rxg3-f5g2`, `GHSA-pc58-hwjq-p385`, and
+  `semver` via `GHSA-rfgr-cjwv-66j6`. They are below the HIGH/CRITICAL threshold
+  and therefore do not fail the gate. `services/api/requirements.txt` reports no
+  known vulnerabilities. Raising the threshold to `moderate` needs a Next.js
+  upgrade and is **OPEN**.
+- **Allowlist policy:** an allowlist entry requires a pull-request review, a
+  written justification, an expiry date, and the narrowest scope that works (a
+  path, a rule, or one advisory ID). Documented non-secrets may be allowlisted;
+  a real credential is removed and rotated, never allowlisted. Project-specific
+  coverage of the literal `kunkor_prod_secret` is preserved through one
+  `.gitleaks.toml` rule with the same `*.md`/`.github` exclusions the former
+  `git grep` step applied.
+- **Boundary:** a local pass proves the scanners and policies, not the deployed
+  pipeline. The first execution on a GitHub runner is PR #14's CI run. Branch
+  protection, required-check enforcement, and secret rotation on finding remain
+  **OPEN**; dependency scanners cover declared dependency sets, not the runtime
+  image (that is `TASK-S4-03b`).
+- **Evidence:** [TASK-S4-03a](reports/TASK_S4_03A_CI_SECURITY_GATE.md).
