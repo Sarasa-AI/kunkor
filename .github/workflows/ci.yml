@@ -201,6 +201,7 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+          mkdir -p "$RUNNER_TEMP/bin"
           install -m 0755 "$RUNNER_TEMP/gitleaks" "$RUNNER_TEMP/bin/gitleaks"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/gitleaks" version
@@ -213,16 +214,22 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
           echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          mkdir -p "$RUNNER_TEMP/bin"
           install -m 0755 "$RUNNER_TEMP/actionlint" "$RUNNER_TEMP/bin/actionlint"
           "$RUNNER_TEMP/bin/actionlint" --version
 
       - name: Lint workflow definitions (actionlint)
         run: |
           set -euo pipefail
-          # actionlint silently skips its shellcheck integration when shellcheck
-          # is absent, which would quietly weaken this gate. Assert it instead of
-          # assuming the runner image keeps shipping it.
-          shellcheck --version | head -2
+          # Assert ShellCheck is actually present: actionlint silently skips its
+          # ShellCheck integration when the binary is missing, which would
+          # quietly weaken this gate. Captured rather than piped into `head`,
+          # because a short reader closing the pipe early is a SIGPIPE exit under
+          # `pipefail` — the same class of bug as SC2337. Note the capital S: a
+          # comment line beginning with the tool's name in lower case is parsed
+          # as a linter directive and breaks the lint of this very step.
+          sc_version="$(shellcheck --version)"
+          printf '%s\n' "$sc_version" | sed -n '1,2p'
           actionlint -no-color
 
       - name: Scan full git history for secrets (gitleaks)
@@ -230,16 +237,24 @@ jobs:
           set -euo pipefail
           # `gitleaks git` scans every commit reachable from HEAD. Exit code 1
           # means at least one unallowlisted finding, which fails the gate.
+          rc=0
           gitleaks git --config .gitleaks.toml --redact --no-banner \
-            --report-format sarif --report-path "$RUNNER_TEMP/gitleaks.sarif"
+            --report-format sarif --report-path "$RUNNER_TEMP/gitleaks.sarif" || rc=$?
+          # Publish the report path for the upload step even when the scan fails,
+          # so a red gate still leaves inspectable evidence. A silent "no files
+          # found" warning is not useful when the gate is red.
+          if [ -f "$RUNNER_TEMP/gitleaks.sarif" ]; then
+            echo "GITLEAKS_SARIF=$RUNNER_TEMP/gitleaks.sarif" >> "$GITHUB_ENV"
+          fi
+          exit "$rc"
 
       - name: Upload gitleaks report
-        if: always()
+        if: always() && env.GITLEAKS_SARIF != ''
         uses: actions/upload-artifact@v4
         with:
           name: gitleaks-report
-          path: ${{ runner.temp }}/gitleaks.sarif
-          if-no-files-found: warn
+          path: ${{ env.GITLEAKS_SARIF }}
+          if-no-files-found: error
 
       - name: Audit Python dependencies (pip-audit)
         run: |

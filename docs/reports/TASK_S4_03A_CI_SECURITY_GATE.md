@@ -126,6 +126,61 @@ behavior the full-history checkout exists to obtain.
   downloaded the Linux tarball purely to check the checksum gate, and the local
   scans used the Homebrew (macOS) binaries of the same pinned versions.
 
+## 3a. First remote CI run — caught defects (PR #14, run `49806967553`)
+
+The first runner execution did its job: it found two real defects in this task's
+own steps, both now fixed.
+
+**Defect 1 — `Install and verify pinned gitleaks` failed (exit 71).**
+`install -m 0755 … "$RUNNER_TEMP/bin/gitleaks"` was called before
+`$RUNNER_TEMP/bin` existed. `install` does not create parent directories:
+
+```
+install: cannot create regular file '/home/runner/work/_temp/bin/gitleaks': No such file or directory
+```
+
+My local dry-run passed only because an earlier experiment had already created
+that directory — a false green. Fixed with `mkdir -p "$RUNNER_TEMP/bin"` in both
+install steps, and re-verified in a pristine `RUNNER_TEMP` where the `bin`
+directory provably does not exist. Five dependent steps were skipped, so a
+failure here correctly blocks the gate.
+
+**Defect 2 — the gitleaks SARIF upload warned "No files were found".**
+On a red run the scan never executed, the report was absent, and
+`if: always()` uploaded nothing while only warning. Worse, even on a failing
+scan the artifact would have been missing when it is most needed. Fixed by
+capturing the scan exit status, exporting the report path through `$GITHUB_ENV`
+only when the file exists, gating the upload on that variable, and setting
+`if-no-files-found: error` so a missing report is a visible failure rather than
+a warning.
+
+Verified in both directions afterwards: clean history → exit 0 with a written
+SARIF; a planted GitHub PAT → exit 1 with the SARIF **still** written and
+uploaded, contents redacted (`REDACTED` present, one `github-pat` result).
+
+**Defect 3 — a self-inflicted shellcheck directive.** The assertion comment began
+with the literal token `shellcheck`, which ShellCheck parses as a directive and
+which broke the lint of that very step (`SC1072`, `SC1073`). Rephrased to
+"ShellCheck". This is also why the assertion is captured into a variable instead
+of piped into `head`: a short reader closing the pipe early is a SIGPIPE exit
+under `pipefail` — verified with a 50 000-line producer exiting 141 — the same
+defect class as the SC2337 warning this task set out to fix.
+
+**What the same run proved green (regression evidence for the two lint fixes):**
+
+| Evidence | Runner log |
+| --- | --- |
+| API job passed on the runner | `537 passed, 2 warnings in 60.65s`, no skip entry |
+| SC2337 fix works (PG16 version assertion) | `pg_dump (PostgreSQL) 16.16 …` then step success |
+| migrations | `SUCCESS: Migration integrity and reversibility checks passed.` |
+| authz | `Authz Matrix Check: Evaluated 52 routes.` / `SUCCESS: 100% …` |
+| scorecard | `4 passed`, artifact `17004655518`, 1612 bytes |
+| SC2015 fix works (npm ci fallback) | `if ! npm ci; then` executed; `added 337 packages` |
+| Web job passed | success |
+
+So the two pre-existing `actionlint` warnings are fixed **and** proven fixed on
+the runner, independently of the security-job defect.
+
 ## 5. Scope boundaries
 
 - No Dockerfile, `docker-compose.yml`, Trivy, or deployment change. Those belong
