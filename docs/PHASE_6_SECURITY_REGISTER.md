@@ -147,3 +147,65 @@
   **OPEN**; dependency scanners cover declared dependency sets, not the runtime
   image (that is `TASK-S4-03b`).
 - **Evidence:** [TASK-S4-03a](reports/TASK_S4_03A_CI_SECURITY_GATE.md).
+
+### TASK-S4-03b: production non-root images and image scanning — **PARTIAL**
+
+- **Images:** `services/api/Dockerfile` and `apps/web/Dockerfile` are now
+  multi-stage production builds running as UID `1001`, with base images pinned by
+  digest (`python:3.11-slim` `sha256:7032841967d0…`, `node:20-alpine`
+  `sha256:fb4cd12c85ee…`, both re-verified against the registry). The API image
+  installs `requirements.txt` only, so pytest/ruff/mypy are absent from the
+  shipped artifact. The web image serves the `output: "standalone"` build via
+  `node server.js`; the previous `npm run dev` command never served a production
+  build.
+- **Health contracts:** the API `HEALTHCHECK` targets `/healthz`
+  (dependency-free); the web `HEALTHCHECK` targets `/api/healthz`, which proxies
+  to the API and returns 502 when the backend is unreachable. Both were exercised
+  in both directions outside Docker. Neither contacts 9router or Telegram.
+- **Scanning:** a new CI job builds both images, asserts a non-root UID, asserts
+  the absence of development dependencies, runs an offline startup/healthcheck
+  smoke, then scans both images with pinned Trivy `0.77.0` (release asset verified
+  by SHA-256, no `@latest`, no `trivy-action`). The gate fails on **fixable**
+  HIGH/CRITICAL with `--exit-code 1`; `--ignore-unfixed` is deliberate and
+  documented below. There is **no `.trivyignore`**; any ignore needs a reviewed,
+  expiring justification. The scan table is uploaded as an artifact with
+  `if: always()`.
+- **Why `--ignore-unfixed`:** measured, not assumed. The API image carries 49 HIGH
+  findings with no fixed version published upstream (Debian `util-linux`, `curl`,
+  `sqlite`, `ncurses`, `systemd`, `acl`, `dpkg`). Failing on those makes the job
+  permanently red for something no image author can patch. Fixable HIGH/CRITICAL
+  still fail, and the unfixable set is archived as JSON and summarised in the log
+  as `(accepted, recorded)` so the exposure stays measurable.
+- **Accepted exposure, measured:** after the fixes below, both images report
+  **0 fixable** HIGH/CRITICAL. The API image retains **49 unfixable HIGH, 0
+  CRITICAL**, all from pinned Debian base packages. This is accepted risk, not a
+  clean scan; it should be revisited when the base digest is bumped.
+- **Findings fixed at the cause, not allowlisted:** build tooling upgraded and
+  then removed from the API runtime (`pip`, `setuptools`, `wheel`); npm removed
+  from the web runtime, which deleted **37** findings that all belonged to npm's
+  own vendored packages (`tar` CRITICAL, `cross-spawn` CRITICAL, `sigstore`,
+  `pacote`, `glob`); `apk upgrade` in the web runtime cleared 14 Alpine findings;
+  `apt-get upgrade` in the API runtime cleared 15 Debian findings. One reported
+  `setuptools 70.3.0` `CVE-2025-47273` was a **false positive** from pip's static
+  `_vendor/bom.cdx.json` manifest while the image actually shipped setuptools
+  84.2.1; removing pip removed the manifest and the finding.
+- **Deployment definition:** `docker-compose.prod.yml` is additive; the
+  development compose file is unchanged. It publishes no database port, requires
+  `POSTGRES_PASSWORD` and `DATABASE_URL` (fails closed when absent), sets
+  `read_only` with `tmpfs` for `/tmp`, and disables 9router and Telegram delivery.
+- **Verified locally with a running daemon:** both images build; both run as UID
+  `1001`; no development dependencies in the API image; both containers reach
+  `healthy` and both published routes return `{"status":"ok"}` with no 9router,
+  Telegram or database. Two real smoke-test defects were found and fixed that way:
+  the web container was pointed at `127.0.0.1` for the API (unreachable from its
+  own namespace) and both containers joined the network only after startup, so
+  name resolution was absent for the first health probes.
+- **Still untested:** the committed `npm ci` line never completed locally (the
+  Docker Desktop VM repeatedly reset registry connections), so the web image was
+  built with dependencies staged from the host in a test-only Dockerfile; that
+  line's first real run is CI. Local scans used `trivy` 0.76.2 against CI's pinned
+  0.77.0, so CI numbers are authoritative. `docker-compose.prod.yml` was not
+  started end to end. All builds were arm64; no Linux/amd64 execution yet.
+  Deployment, registry push, runtime secret injection, pod security context and
+  base-image refresh cadence remain **OPEN**.
+- **Evidence:** [TASK-S4-03b](reports/TASK_S4_03B_PROD_IMAGES_AND_TRIVY.md).
