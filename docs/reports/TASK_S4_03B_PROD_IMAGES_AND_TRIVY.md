@@ -131,6 +131,27 @@ Final measured state:
 | `kunkor-api` | **0** (49 unfixable recorded, 0 CRITICAL) | exit 0 |
 | `kunkor-web` | **0** | exit 0 |
 
+### Artifact upload (fixed after the first CI run)
+
+The first CI run on this branch uploaded only `trivy-image-reports` containing
+`trivy-kunkor-api.txt` and `trivy-kunkor-web.txt`. The upload glob was
+`trivy-*.txt`, so the `trivy-*-all.json` reports written by the scan step were
+**not** archived — and because `--ignore-unfixed` filters the `.txt` tables, the
+49 unfixable findings existed only in the step log.
+
+The upload step now lists both formats explicitly:
+
+```
+path: |
+  ${{ runner.temp }}/trivy-*.txt
+  ${{ runner.temp }}/trivy-*-all.json
+```
+
+Verified by the follow-up CI run on this branch: the downloaded artifact contains
+four files — `trivy-kunkor-api.txt`, `trivy-kunkor-web.txt`,
+`trivy-kunkor-api-all.json` and `trivy-kunkor-web-all.json` — and the API JSON
+records all 49 unfixable HIGH findings.
+
 ### Lint, secret scan, byte-exactness
 
 | Check | Result |

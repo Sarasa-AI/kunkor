@@ -468,7 +468,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: trivy-image-reports
-          path: ${{ runner.temp }}/trivy-*.txt
+          # Both formats are archived, listed explicitly rather than by a broad
+          # wildcard so a renamed output cannot silently drop a report. The `.txt`
+          # tables are filtered by `--ignore-unfixed`; the `.json` reports hold the
+          # full finding set, including the unfixable base-image exposure, which
+          # is the evidence the accepted-risk register entry depends on.
+          path: |
+            ${{ runner.temp }}/trivy-*.txt
+            ${{ runner.temp }}/trivy-*-all.json
           if-no-files-found: error
 
       - name: Clean up smoke containers
