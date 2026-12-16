@@ -1,0 +1,108 @@
+# Production-oriented compose definition.
+#
+# The development `docker-compose.yml` is deliberately left untouched: it mounts
+# source, exposes Postgres on a host port, and uses dev passwords. This file is a
+# separate definition with the production images, no source mounts, no published
+# database port, and no embedded credentials — every secret comes from the
+# environment, and the file fails closed when one is missing.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Requires `POSTGRES_PASSWORD` and `DATABASE_URL` in the environment. This file
+# performs no deployment, no migration, and no live 9router/Telegram call; it is
+# a buildable, inspectable definition used by the CI container smoke job.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kunkor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-kunkor}
+    # No published port: the database is reachable only on the compose network.
+    volumes:
+      - db_data_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kunkor} -d ${POSTGRES_DB:-kunkor}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  api:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      PORT: "8000"
+      ENVIRONMENT: production
+      # Live integrations stay off in this definition by design.
+      NINEROUTER_ENABLED: "false"
+      TELEGRAM_DELIVERY_ENABLED: "false"
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      INTERNAL_API_URL: http://api:8000
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "${WEB_PORT:-3002}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD"
+        - "node"
+        - "-e"
+        - "fetch('http://127.0.0.1:3000/api/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  queue:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.placeholder_worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      ENVIRONMENT: production
+      NINEROUTER_ENABLED: "false"
+      TELEGRAM_DELIVERY_ENABLED: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  db_data_prod:
