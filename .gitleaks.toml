@@ -1,0 +1,32 @@
+# Gitleaks configuration for the Kunkor repository.
+#
+# The default ruleset is enabled unchanged; it covers provider token shapes,
+# private keys, high-entropy strings and generic assignments, and it scans the
+# whole history because CI checks out with `fetch-depth: 0`.
+#
+# One project rule below reproduces the scope of the `git grep` step this gate
+# replaces: the literal placeholder `kunkor_prod_secret` must not appear in
+# tracked source or configuration. The previous step excluded `*.md` and
+# `.github` because the placeholder is *named* there; the same exclusion is
+# expressed as a path allowlist so the rule keeps its original meaning instead
+# of firing on its own definition.
+#
+# Allowlist policy (see docs/PHASE_6_SECURITY_REGISTER.md):
+#   - every entry needs a pull-request review, a written justification and an
+#     expiry date, and must scope the narrowest path or rule that still works;
+#   - allowlist entries cover documented non-secrets only, never live
+#     credentials. A real credential finding is fixed, not allowlisted.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "kunkor-prod-secret-placeholder"
+description = "Kunkor placeholder name for a production secret literal"
+regex = '''kunkor_prod_secret'''
+
+[[rules.allowlists]]
+description = "The placeholder is defined and documented in these locations, matching the scope of the former git grep step."
+paths = [
+  '''^\.github/''',
+  '''\.md$''',
+]
