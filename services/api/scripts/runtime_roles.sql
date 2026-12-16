@@ -1,6 +1,6 @@
 -- Run as the migration owner, in the application DB, after provisioning two fresh
 -- non-owner login roles (kunkor_runtime and kunkor_operator) out of band. No secrets.
--- Do not apply to the migration owner or reuse roles with inherited privileges.
+-- Apply after migrations (requires 0017); do not reuse roles with inherited privileges.
 DO $$
 BEGIN
     IF (SELECT count(*) FROM pg_catalog.pg_roles
@@ -31,8 +31,21 @@ REVOKE ALL ON FUNCTION public.execute_student_retention_erasure(uuid, int, text)
     FROM PUBLIC, kunkor_runtime;
 
 GRANT SELECT, INSERT, UPDATE ON public.students, public.intake_sessions,
-    public.outbox_events, public.idempotency_keys, public.feature_flags, public.ai_daily_usage
-    TO kunkor_runtime;
+    public.outbox_events, public.idempotency_keys, public.feature_flags TO kunkor_runtime;
+
+REVOKE ALL ON TABLE public.ai_daily_usage, public.ai_token_reservations FROM PUBLIC;
+-- Remove any column grants too before reapplying the ledger allowlists.
+REVOKE ALL (usage_day, scope_key, attempts, reserved_usd, accounted_tokens)
+    ON public.ai_daily_usage FROM PUBLIC, kunkor_runtime, kunkor_operator;
+REVOKE ALL (attempt_id, student_id, usage_day, reserved_tokens, actual_tokens)
+    ON public.ai_token_reservations FROM PUBLIC, kunkor_runtime, kunkor_operator;
+GRANT SELECT (usage_day, scope_key, attempts, reserved_usd, accounted_tokens),
+    INSERT (usage_day, scope_key, attempts, reserved_usd, accounted_tokens),
+    UPDATE (attempts, reserved_usd, accounted_tokens) ON public.ai_daily_usage TO kunkor_runtime;
+GRANT SELECT (attempt_id, student_id, usage_day, reserved_tokens, actual_tokens),
+    INSERT (attempt_id, student_id, usage_day, reserved_tokens), UPDATE (actual_tokens)
+    ON public.ai_token_reservations TO kunkor_runtime;
+
 GRANT SELECT, INSERT ON public.study_plans, public.study_plan_items, public.daily_progress_logs,
     public.entitlements, public.audit_events TO kunkor_runtime;
 GRANT UPDATE (status) ON public.study_plans TO kunkor_runtime;

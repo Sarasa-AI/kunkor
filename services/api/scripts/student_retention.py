@@ -42,9 +42,9 @@ def get_operator_db_connection(dsn: str | None = None) -> psycopg.Connection:
 
 
 def inventory_student_data(
-    conn: psycopg.Connection, student_id: UUID
+    conn: psycopg.Connection, student_id: UUID, *, include_token_reservations: bool = False
 ) -> dict[str, int]:
-    """Count all rows across all tables associated with a student."""
+    """Count student rows, with an opt-in dry-run count outside the 0014 receipt."""
     counts = {}
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute("SELECT COUNT(*) AS c FROM students WHERE id = %s", (student_id,))
@@ -103,6 +103,17 @@ def inventory_student_data(
             (f"student:{student_id}",),
         )
         counts["ai_daily_usage"] = cur.fetchone()["c"]
+
+        # 0017 tickets are removed by cascade, without changing the 0014 receipt.
+        # On a staged older schema omit the count rather than implying zero rows.
+        if include_token_reservations:
+            cur.execute("SELECT pg_catalog.to_regclass('public.ai_token_reservations') AS relation")
+            if cur.fetchone()["relation"] is not None:
+                cur.execute(
+                    "SELECT COUNT(*) AS c FROM public.ai_token_reservations WHERE student_id = %s",
+                    (student_id,),
+                )
+                counts["ai_token_reservations"] = cur.fetchone()["c"]
 
     return counts
 
@@ -267,7 +278,9 @@ def main() -> int:
             )
             return 1
 
-        inventory = inventory_student_data(conn, student_uuid)
+        inventory = inventory_student_data(
+            conn, student_uuid, include_token_reservations=not args.execute
+        )
 
         if not args.execute:
             print(

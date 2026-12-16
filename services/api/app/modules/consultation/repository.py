@@ -580,8 +580,10 @@ class ConsultationRepository:
 
     @staticmethod
     def lock_student(conn: psycopg.Connection[Any], student_id: UUID) -> None:
+        # Serialize consultation writes and exclude erasure without blocking the FK
+        # key-share check of the independently committed AI attempt reservation.
         with conn.cursor() as cur:
-            cur.execute("SELECT id FROM students WHERE id = %s FOR UPDATE", (student_id,))
+            cur.execute("SELECT id FROM students WHERE id = %s FOR NO KEY UPDATE", (student_id,))
             if cur.fetchone() is None:
                 raise HTTPException(404, "Student not found.")
 

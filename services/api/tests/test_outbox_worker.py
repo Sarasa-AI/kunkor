@@ -1,10 +1,21 @@
+import asyncio
+import json
+import logging
 import os
+import time
+import traceback
+from collections.abc import AsyncIterator
+from datetime import timedelta
+from threading import Event
 from uuid import uuid4
 
+import httpx
 import psycopg
 import pytest
 
+from app.core.config import settings
 from app.core.field_encryption import encrypt_field
+from app.workers import outbox_worker, telegram
 from app.workers.outbox_worker import process_pending_outbox_events
 
 TEST_DB_URL = os.getenv(
@@ -14,10 +25,14 @@ TEST_DB_URL = os.getenv(
 
 
 @pytest.fixture(autouse=True)
-def isolate_synthetic_outbox():
+def isolate_synthetic_outbox(monkeypatch):
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("the outbox suite must not make network requests")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", unexpected_request)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected_request)
     with psycopg.connect(TEST_DB_URL) as conn:
         conn.execute("DELETE FROM outbox_events")
-    yield
 
 
 def _seed_event(
@@ -72,139 +87,249 @@ def test_outbox_worker_dead_letters_after_max_retries():
 
 
 def test_telegram_transport_requires_explicit_enable(monkeypatch):
-
-    from app.core.config import settings
-    from app.workers.telegram import DeliveryDisabled, send_message
+    def unexpected_client(*args, **kwargs):
+        pytest.fail("disabled delivery constructed an HTTP client")
 
     monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", False)
-    with pytest.raises(DeliveryDisabled):
-        send_message(123, "synthetic")
+    monkeypatch.setattr(telegram.httpx, "AsyncClient", unexpected_client)
+    with pytest.raises(telegram.DeliveryDisabled):
+        telegram.send_message(123, "synthetic")
 
 
 def test_telegram_transport_checks_api_acceptance(monkeypatch):
-    import httpx
-
-    from app.core.config import settings
-    from app.workers import telegram
-
     monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
     monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-token")
     calls = []
 
-    def accepted(url, **kwargs):
-        calls.append(kwargs["json"])
+    def accepted(request):
+        assert request.url.host == "api.telegram.org"
+        assert request.url.path == "/botsynthetic-token/sendMessage"
+        calls.append(json.loads(request.content))
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 77}})
 
-    monkeypatch.setattr(telegram.httpx, "post", accepted)
-
-    # Response status checking requires an associated request, just like real httpx.
-    def response(url, **kwargs):
-        result = accepted(url, **kwargs)
-        result.request = httpx.Request("POST", url)
-        return result
-
-    monkeypatch.setattr(telegram.httpx, "post", response)
-    assert telegram.send_message(123, "synthetic") == 77
+    assert telegram.send_message(123, "synthetic", transport=httpx.MockTransport(accepted)) == 77
     assert calls == [{"chat_id": 123, "text": "synthetic"}]
 
-    monkeypatch.setattr(
-        telegram.httpx,
-        "post",
-        lambda url, **kwargs: httpx.Response(
-            200, json={"ok": False}, request=httpx.Request("POST", url)
-        ),
-    )
+    for data in ({"ok": False}, {"ok": True, "result": {"message_id": True}}, []):
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=data))
+        with pytest.raises(RuntimeError, match="acceptance unconfirmed"):
+            telegram.send_message(123, "synthetic", transport=transport)
+
+
+def test_telegram_total_deadline_cancels_and_closes_stream(monkeypatch):
+    monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
+    monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-token")
+    # Allow multiple body chunks without hitting an idle read timeout, but never EOF.
+    monkeypatch.setattr(telegram, "_SEND_DEADLINE_SECONDS", 0.15)
+    steps = []
+
+    class DrippingBody(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            steps.append("chunk")
+            yield b'{"ok":'
+            await asyncio.sleep(0.01)
+            steps.append("chunk")
+            yield b"true"
+            try:
+                await asyncio.sleep(2)
+            except asyncio.CancelledError:
+                steps.append("cancelled")
+                raise
+
+        async def aclose(self):
+            steps.append("body closed")
+
+    class DrippingTransport(httpx.MockTransport):
+        async def aclose(self):
+            steps.append("transport closed")
+
+    transport = DrippingTransport(lambda request: httpx.Response(200, stream=DrippingBody()))
+    start = time.monotonic()
     with pytest.raises(RuntimeError, match="acceptance unconfirmed"):
-        telegram.send_message(123, "synthetic")
+        telegram.send_message(123, "synthetic", transport=transport)
+    assert time.monotonic() - start < 1.5
+    assert steps == ["chunk", "chunk", "cancelled", "body closed", "transport closed"]
+
+
+def test_telegram_deadline_does_not_join_stalled_resolver(monkeypatch):
+    monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
+    monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-token")
+    monkeypatch.setattr(telegram, "_SEND_DEADLINE_SECONDS", 0.25)
+    started, release, finished = Event(), Event(), Event()
+
+    def stalled_lookup():
+        started.set()
+        release.wait(3)
+        finished.set()
+
+    async def connect(request):
+        await asyncio.get_running_loop().run_in_executor(None, stalled_lookup)
+        pytest.fail("a cancelled lookup must not resume the request")
+
+    try:
+        with pytest.raises(RuntimeError, match="acceptance unconfirmed"):
+            telegram.send_message(123, "synthetic", transport=httpx.MockTransport(connect))
+        assert started.is_set()
+        assert not finished.is_set()
+    finally:
+        release.set()
+        if started.is_set():
+            assert finished.wait(2)
+
+
+def test_telegram_bounds_untrusted_receipt_size(monkeypatch):
+    monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
+    monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-token")
+    steps = []
+
+    class OversizedBody(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b" " * (telegram._MAX_RECEIPT_BYTES + 1)
+            pytest.fail("the rest of an oversized receipt was read")
+
+        async def aclose(self):
+            steps.append("closed")
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=OversizedBody()))
+    with pytest.raises(RuntimeError, match="acceptance unconfirmed"):
+        telegram.send_message(123, "synthetic", transport=transport)
+    assert steps == ["closed"]
+
+
+def test_telegram_request_failure_does_not_expose_exception_context(monkeypatch):
+    monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
+    monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-secret-token")
+
+    def fail(request):
+        raise httpx.ReadError(str(request.url), request=request)
+
+    with pytest.raises(RuntimeError, match="acceptance unconfirmed") as error:
+        telegram.send_message(123, "synthetic", transport=httpx.MockTransport(fail))
+    assert error.value.__context__ is None
+    assert "synthetic-secret-token" not in "".join(traceback.format_exception(error.value))
+    assert not hasattr(error.value, "request")
+    assert not hasattr(error.value, "response")
 
 
 def test_disabled_delivery_stays_pending(monkeypatch):
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", False)
+    attempted = []
+    publish = outbox_worker.publish_to_queue
+
+    def count(event, conn):
+        attempted.append(event["id"])
+        return publish(event, conn)
+
+    monkeypatch.setattr(outbox_worker, "publish_to_queue", count)
     with psycopg.connect(TEST_DB_URL) as conn:
         event_id = _seed_event(
             conn, "TELEGRAM_MESSAGE_REQUESTED", "test", "disabled",
             {"telegram_chat_id": 123, "message_text": "synthetic"},
         )
-    process_pending_outbox_events(limit=1000, test=True)
+        following = _seed_event(conn, "test.event", "test", "following", {})
+        conn.execute(
+            "UPDATE outbox_events SET occurred_at = NOW() - INTERVAL '1 minute' WHERE id = %s",
+            (event_id,),
+        )
+    assert process_pending_outbox_events(limit=1, test=True) == 0
+    assert attempted == [event_id]
+    assert process_pending_outbox_events(limit=10, test=True) == 1
+    assert attempted == [event_id, event_id, following]
     with psycopg.connect(TEST_DB_URL) as conn:
-        row = conn.execute(
-            "SELECT processed_at, retry_count FROM outbox_events WHERE id = %s", (event_id,)
-        ).fetchone()
-        assert row == (None, 0)
+        assert conn.execute(
+            "SELECT processed_at, retry_count, next_attempt_at <= NOW(), last_error "
+            "FROM outbox_events WHERE id = %s", (event_id,),
+        ).fetchone() == (None, 0, True, None)
 
 
-def test_failed_delivery_backoff_then_accepted(monkeypatch):
-    from app.workers import outbox_worker
-
+def test_failed_delivery_backoff_then_accepted(monkeypatch, caplog):
     with psycopg.connect(TEST_DB_URL) as conn:
         event_id = _seed_event(
             conn, "TELEGRAM_MESSAGE_REQUESTED", "test", "retry",
             {"telegram_chat_id": 123, "message_text": "synthetic"},
         )
+        following = _seed_event(conn, "test.event", "test", "following", {})
+        conn.execute(
+            "UPDATE outbox_events SET occurred_at = NOW() - INTERVAL '1 minute' WHERE id = %s",
+            (event_id,),
+        )
+    publish = outbox_worker.publish_to_queue
+    marker = "synthetic-private-sql-result"
+    failure_times = []
 
-    def fail(chat_id, text):
-        raise RuntimeError("synthetic timeout")
+    def fail(event, conn):
+        if event["id"] == event_id:
+            # Roll back both a prior write and the failed SQL before retry bookkeeping.
+            conn.execute(
+                "UPDATE outbox_events SET last_error = %s WHERE id = %s", (marker, following)
+            )
+            failure_times.append(conn.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"])
+            conn.execute("SELECT 1 / 0")
+        if event["id"] == following:
+            assert conn.execute(
+                "SELECT last_error FROM outbox_events WHERE id = %s", (following,)
+            ).fetchone()["last_error"] is None
+        return publish(event, conn)
 
-    monkeypatch.setattr(outbox_worker, "send_message", fail)
-    process_pending_outbox_events(limit=1000, test=True)
+    monkeypatch.setattr(outbox_worker, "publish_to_queue", fail)
+    assert process_pending_outbox_events(limit=10, test=True) == 1
     with psycopg.connect(TEST_DB_URL) as conn:
         row = conn.execute(
-            "SELECT processed_at, retry_count, next_attempt_at > NOW(), last_error "
-            "FROM outbox_events WHERE id = %s",
-            (event_id,),
+            "SELECT processed_at, retry_count, next_attempt_at > NOW(), last_error, "
+            "next_attempt_at FROM outbox_events WHERE id = %s", (event_id,),
         ).fetchone()
-        assert row == (None, 1, True, "RuntimeError")
+        assert row[:4] == (None, 1, True, "DivisionByZero")
+        assert len(failure_times) == 1
+        assert row[4] >= failure_times[0] + timedelta(seconds=2)
+        # The second event's delivery must not observe the rolled back write.
+        assert conn.execute(
+            "SELECT processed_at IS NOT NULL, retry_count, last_error "
+            "FROM outbox_events WHERE id = %s", (following,),
+        ).fetchone() == (True, 0, None)
         conn.execute("UPDATE outbox_events SET next_attempt_at = NOW() WHERE id = %s", (event_id,))
+    assert marker not in caplog.text
+    assert str(event_id) not in caplog.text
+    monkeypatch.setattr(outbox_worker, "publish_to_queue", publish)
     monkeypatch.setattr(outbox_worker, "send_message", lambda chat_id, text: 88)
-    process_pending_outbox_events(limit=1000, test=True)
+    assert process_pending_outbox_events(limit=10, test=True) == 1
     with psycopg.connect(TEST_DB_URL) as conn:
         row = conn.execute(
-            "SELECT processed_at IS NOT NULL, telegram_message_id, last_error "
-            "FROM outbox_events WHERE id = %s",
-            (event_id,),
+            "SELECT processed_at IS NOT NULL, telegram_message_id, last_error, retry_count "
+            "FROM outbox_events WHERE id = %s", (event_id,),
         ).fetchone()
-        assert row == (True, 88, None)
+        assert row == (True, 88, None, 1)
 
 
 def test_telegram_httpx_logs_redact_bot_token(monkeypatch, caplog):
-    import logging
-
-    import httpx
-
-    from app.core.config import settings
-    from app.workers import telegram
-
     monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
     monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-secret-token")
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"ok": True, "result": {"message_id": 99}})
-    )
-    with httpx.Client(transport=transport) as client:
-        monkeypatch.setattr(telegram.httpx, "post", client.post)
-        with caplog.at_level(logging.INFO, logger="httpx"):
-            assert telegram.send_message(123, "synthetic") == 99
-    assert "HTTP Request" in caplog.text
-    assert "[REDACTED]" in caplog.text
+    marker = "synthetic-private-peer-data"
+
+    def accepted(request):
+        logging.getLogger("httpcore.http11").debug("peer-controlled header %s", marker)
+        return httpx.Response(
+            200, json={"ok": True, "result": {"message_id": 99}},
+            extensions={"reason_phrase": marker.encode()},
+        )
+
+    transport = httpx.MockTransport(accepted)
+    with caplog.at_level(logging.DEBUG):
+        assert telegram.send_message(123, "synthetic", transport=transport) == 99
+    assert "HTTP Request: POST /bot[REDACTED]/sendMessage (HTTP 200)" in caplog.text
     assert "synthetic-secret-token" not in caplog.text
+    assert marker not in caplog.text
 
 
 @pytest.mark.parametrize("http_status,retries", [(400, 5), (403, 5), (429, 1), (500, 1)])
 def test_telegram_rejection_classification(monkeypatch, caplog, http_status, retries):
-    import httpx
-
-    from app.core.config import settings
-    from app.workers import telegram
-
     monkeypatch.setattr(settings, "TELEGRAM_DELIVERY_ENABLED", True)
     monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", "synthetic-token")
     marker = "synthetic-private-rejection-body"
-
-    def reject(url, **kwargs):
-        return httpx.Response(http_status, text=marker, request=httpx.Request("POST", url))
-
-    monkeypatch.setattr(telegram.httpx, "post", reject)
+    transport = httpx.MockTransport(lambda request: httpx.Response(http_status, text=marker))
+    monkeypatch.setattr(
+        outbox_worker, "send_message",
+        lambda chat_id, text: telegram.send_message(chat_id, text, transport=transport),
+    )
     with psycopg.connect(TEST_DB_URL) as conn:
         event_id = _seed_event(
             conn, "TELEGRAM_MESSAGE_REQUESTED", "test", "reject",
@@ -244,6 +369,38 @@ def test_locked_event_is_skipped_and_recovered_after_rollback(monkeypatch, caplo
         assert process_pending_outbox_events(test=True) == 1
         assert process_pending_outbox_events(test=True) == 0
     assert marker not in caplog.text
+
+
+def test_due_again_after_deferral_is_not_selected_in_same_cycle(monkeypatch):
+    with psycopg.connect(TEST_DB_URL) as conn:
+        deferred = _seed_event(conn, "test.event", "test", "deferred", {})
+        following = _seed_event(conn, "test.event", "test", "following", {})
+        conn.execute(
+            "UPDATE outbox_events SET occurred_at = NOW() - INTERVAL '1 minute' WHERE id = %s",
+            (deferred,),
+        )
+    attempts = []
+
+    def publish(event, conn):
+        attempts.append(event["id"])
+        if event["id"] == deferred and len(attempts) == 1:
+            raise psycopg.errors.LockNotAvailable()
+        if event["id"] == following:
+            # Simulate eligibility returning during a later delivery without a wall-clock sleep.
+            with psycopg.connect(TEST_DB_URL) as other:
+                assert other.execute(
+                    "SELECT retry_count, next_attempt_at > NOW() "
+                    "FROM outbox_events WHERE id = %s FOR UPDATE NOWAIT", (deferred,),
+                ).fetchone() == (0, True)
+                other.execute(
+                    "UPDATE outbox_events SET next_attempt_at = NOW() WHERE id = %s", (deferred,)
+                )
+
+    monkeypatch.setattr(outbox_worker, "publish_to_queue", publish)
+    assert process_pending_outbox_events(limit=10, test=True) == 1
+    assert attempts == [deferred, following]
+    assert process_pending_outbox_events(limit=10, test=True) == 1
+    assert attempts == [deferred, following, deferred]
 
 
 def test_worker_defers_student_lock_conflict_without_consuming_retry():

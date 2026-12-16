@@ -157,7 +157,7 @@ def test_staged_backfill_cutover_rotation_erasure(stage_dsn, monkeypatch):
             "SELECT raw_proposal_enc FROM study_plans WHERE id=%s",
             (ids["study_plans"],),
         ).fetchone()["raw_proposal_enc"]
-    assert apply_migrations(stage_dsn) == 1
+    assert apply_migrations(stage_dsn, steps=1) == 1
     with psycopg.connect(stage_dsn, row_factory=dict_row) as conn:
         _assert_envelopes(conn, ids, OLD, first, head=True)
         snapshots = conn.execute(

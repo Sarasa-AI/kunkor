@@ -216,6 +216,8 @@ def quota_store(monkeypatch):
     monkeypatch.setattr(settings, "NINEROUTER_ATTEMPT_COST_CEILING_USD", Decimal("0.01"))
     monkeypatch.setattr(settings, "NINEROUTER_GLOBAL_DAILY_CALLS", 10000)
     monkeypatch.setattr(settings, "NINEROUTER_STUDENT_DAILY_CALLS", 10000)
+    monkeypatch.setattr(settings, "NINEROUTER_GLOBAL_DAILY_TOKENS", 100_000)
+    monkeypatch.setattr(settings, "NINEROUTER_STUDENT_DAILY_TOKENS", 100_000)
     monkeypatch.setattr(settings, "NINEROUTER_GLOBAL_DAILY_RESERVED_USD", Decimal("100"))
     monkeypatch.setattr(settings, "NINEROUTER_STUDENT_DAILY_RESERVED_USD", Decimal("100"))
     with get_db_connection(test=True) as conn:
@@ -240,9 +242,9 @@ def test_quota_contention_never_exceeds_cap(quota_store, monkeypatch):
     monkeypatch.setattr(settings, "NINEROUTER_GLOBAL_DAILY_CALLS", 4)
 
     with ThreadPoolExecutor(max_workers=10) as pool:
-        accepted = list(pool.map(usage.reserve_daily_attempt, students))
+        accepted = list(pool.map(lambda sid: usage.reserve_daily_attempt(sid, 10, 10), students))
 
-    assert sum(accepted) == 4, accepted
+    assert sum(ticket is not None for ticket in accepted) == 4, accepted
     with get_db_connection(test=True) as conn:
         row = conn.execute(
             "SELECT attempts FROM ai_daily_usage WHERE scope_key = 'global'"
@@ -258,9 +260,11 @@ def test_student_cap_is_enforced_under_concurrency(quota_store, monkeypatch):
     monkeypatch.setattr(settings, "NINEROUTER_STUDENT_DAILY_CALLS", 3)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        accepted = list(pool.map(usage.reserve_daily_attempt, [student_id] * 8))
+        accepted = list(pool.map(
+            lambda sid: usage.reserve_daily_attempt(sid, 10, 10), [student_id] * 8
+        ))
 
-    assert sum(accepted) == 3, accepted
+    assert sum(ticket is not None for ticket in accepted) == 3, accepted
     with get_db_connection(test=True) as conn:
         row = conn.execute(
             "SELECT attempts FROM ai_daily_usage WHERE scope_key = %s",
@@ -296,7 +300,7 @@ def test_reservation_and_erasure_do_not_resurrect_counters(quota_store):
     def reserve():
         barrier.wait(timeout=10)
         for _ in range(20):
-            usage.reserve_daily_attempt(student_id)
+            usage.reserve_daily_attempt(student_id, 10, 10)
 
     def erase():
         barrier.wait(timeout=10)

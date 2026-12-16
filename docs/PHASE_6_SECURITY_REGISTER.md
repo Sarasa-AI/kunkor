@@ -1,7 +1,7 @@
 # Phase 6 — Security Follow-Up Register
 
 **Status:** Active  
-**As of:** `8e5884c` (`TASK-S4-01a` merged) + local `TASK-S4-01b` candidate
+**As of:** `68ddf61` (`TASK-S4-01b` merged) + local `TASK-S4-02a` candidate
 **Governing Standard:** ADR-0005, D-11 Principle 4 (Defense-in-Depth)
 
 > **Closure rule.** An item is only `CLOSED` when a committed regression test or a
@@ -105,3 +105,9 @@
 - **Tier C (operational plaintext):** Telegram `telegram_chat_id` and `telegram_user_id`, `grade`, `track`, `guardian_consent`, operational UUIDs, `ai_daily_usage.scope_key`, and `outbox_events.telegram_message_id`. These are not anonymous. HMAC-indexed pseudonymization of Telegram IDs (with a separate reversible routing value) is a deferred option, not implemented by this task. No phone-number collection.
 - **Boundary:** The application holds the keys. A database-only logical read does not expose the seven protected fields after 0016; this does not protect against compromised application credentials/key custody, residual copies in old heap pages/WAL/snapshots, or authorized API reads. Normal database logging must not capture plaintext parameters during expansion/backfill. Production key custody (D-05), backup/key retention, storage encryption, residual-media handling and deployment verification remain **OPEN**.
 - **Evidence and cutover procedure:** [TASK-S4-01b](reports/TASK_S4_01B_FIELD_ENCRYPTION.md).
+
+### TASK-S4-02a follow-up: quota and delivery boundaries
+
+- **Token accounting:** `ai_token_reservations` contains a student FK and operational counts, not prompts or provider identifiers. `0017` cascades reservation rows on erasure; `0014` still deletes the student aggregate while preserving the global aggregate. The routed model's input bound, accounting compatibility, and production privileges remain **UNTESTED** in the deployment environment.
+- **Outbox:** at-least-once attempt semantics do not eliminate a duplicate after provider acceptance but before database commit. A durable lease for live-but-hung workers is **DEFERRED** by owner decision. Revisit only if staging or production evidence warrants it. No production or live Telegram verification is implied.
+- **Evidence and rollout constraints:** [TASK-S4-02a](reports/TASK_S4_02A_TOKEN_CAPS_AND_WORKER_RECOVERY.md).

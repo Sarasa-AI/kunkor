@@ -22,15 +22,43 @@ from uuid import UUID, uuid4
 import httpx
 
 from app.ai.pii import sanitize_intake_for_ai
-from app.core.ai_usage import reserve_daily_attempt
+from app.core.ai_usage import MAX_REPORTED_TOKENS, reconcile_daily_attempt, reserve_daily_attempt
 from app.core.config import settings
 from app.engines.validator import TRACK_SUBJECT_ALLOWLIST
 from app.schemas.planning import STAGE_CAPACITY_LIMITS, IntakeSlots
 
 logger = logging.getLogger("kunkor.ai")
 telemetry_logger = logging.getLogger("kunkor.telemetry.ai")
-PROVIDER_ADAPTER_VERSION = "phase1-1"
+PROVIDER_ADAPTER_VERSION = "phase1-2"
 PROMPT_VERSION = "study-plan-structured-1"
+_MAX_OUTPUT_TOKENS = 2048
+
+
+def _reported_tokens(usage: Any) -> tuple[int, int] | None:
+    if not isinstance(usage, dict):
+        return None
+    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if type(prompt) is not int or type(completion) is not int:
+        return None
+    total = prompt + completion
+    if prompt <= 0 or completion < 0 or total > MAX_REPORTED_TOKENS:
+        return None
+    if "total_tokens" in usage and (
+        type(usage["total_tokens"]) is not int or usage["total_tokens"] != total
+    ):
+        return None
+    return prompt, completion
+
+
+def _settle_usage(
+    reconcile: Callable[[UUID, int], bool], attempt_id: UUID, actual_tokens: int
+) -> bool:
+    try:
+        return reconcile(attempt_id, actual_tokens)
+    except Exception as exc:
+        # May finish after the request deadline. Never log DB or payload values.
+        logger.warning("9router usage settlement failed (%s).", type(exc).__name__)
+        return False
 
 
 @dataclass
@@ -149,7 +177,8 @@ class NineRouterProvider(AiProvider):
         max_retries: Optional[int] = None,
         budget: Optional[ProviderBudget] = None,
         client: Optional[httpx.AsyncClient] = None,
-        usage_reserver: Optional[Callable[[UUID | None], bool]] = None,
+        usage_reserver: Callable[[UUID | None, int, int], UUID | None] | None = None,
+        usage_reconciler: Callable[[UUID, int], bool] | None = None,
     ):
         self.api_base_url = (api_base_url or settings.NINEROUTER_API_BASE).rstrip("/")
         self._api_key = api_key if api_key is not None else settings.NINEROUTER_API_KEY
@@ -169,6 +198,7 @@ class NineRouterProvider(AiProvider):
         self.usage_student_id: UUID | None = None
         # An explicit injected backend supports synthetic tests without a DB.
         self._usage_reserver = usage_reserver if client is not None else None
+        self._usage_reconciler = usage_reconciler if client is not None else None
 
     def bind_student(self, student_id: UUID) -> None:
         if not isinstance(student_id, UUID):
@@ -181,9 +211,9 @@ class NineRouterProvider(AiProvider):
         status_code: int,
         attempt: int,
         fallback_used: bool,
-        tokens_prompt: int = 0,
-        tokens_completion: int = 0,
-        cost_usd: float = 0.0,
+        tokens_prompt: int | None = None,
+        tokens_completion: int | None = None,
+        cost_usd: float | None = None,
         *,
         run_id: str,
     ) -> None:
@@ -311,9 +341,27 @@ class NineRouterProvider(AiProvider):
                 {"role": "user", "content": json.dumps(sanitized)},
             ],
             "response_format": {"type": "json_object"},
-            "max_tokens": 2048,
+            "max_tokens": _MAX_OUTPUT_TOKENS,
         }
+        # This is a deployment contract for the exact routed model and chat template,
+        # not a token estimate. The byte ceiling additionally rejects oversized wire
+        # inputs; it cannot establish the model/template bound on its own.
+        wire = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        input_bound = settings.NINEROUTER_INPUT_TOKEN_UPPER_BOUND
+        if (
+            not self.model.strip()
+            or self.model != settings.NINEROUTER_TOKEN_BUDGET_MODEL
+            or type(input_bound) is not int
+            or not len(wire) <= input_bound <= 10**7
+        ):
+            logger.warning("9router input token bound is unavailable or request exceeds it.")
+            self._record_telemetry(0.0, 0, 0, True, run_id=run_id)
+            return DeterministicRuleFallbackPlanner.generate_fallback_plan(
+                intake, available_resources, completed_unit_ids=completed_unit_ids
+            )
 
+        # A retry must use the same student scope as the first attempt.
+        student_id = self.usage_student_id
         attempts = 0
         last_error_code = 500
 
@@ -326,9 +374,13 @@ class NineRouterProvider(AiProvider):
             start_time = time.monotonic()
             try:
                 reserver = self._usage_reserver or reserve_daily_attempt
-                if not await asyncio.wait_for(
-                    asyncio.to_thread(reserver, self.usage_student_id), timeout=remaining
-                ):
+                attempt_id = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        reserver, student_id, input_bound, _MAX_OUTPUT_TOKENS
+                    ),
+                    timeout=remaining,
+                )
+                if not isinstance(attempt_id, UUID):
                     last_error_code = 429
                     break
                 remaining = deadline - time.monotonic()
@@ -338,7 +390,7 @@ class NineRouterProvider(AiProvider):
                     response = await asyncio.wait_for(
                         self._client.post(
                             f"{self.api_base_url}/v1/chat/completions",
-                            json=payload,
+                            content=wire,
                             headers=headers,
                         ),
                         timeout=remaining,
@@ -348,7 +400,7 @@ class NineRouterProvider(AiProvider):
                         response = await asyncio.wait_for(
                             client.post(
                                 f"{self.api_base_url}/v1/chat/completions",
-                                json=payload,
+                                content=wire,
                                 headers=headers,
                             ),
                             timeout=max(0.0, deadline - time.monotonic()),
@@ -356,15 +408,50 @@ class NineRouterProvider(AiProvider):
 
                 duration_ms = (time.monotonic() - start_time) * 1000.0
 
-                if response.status_code == 200:
+                try:
                     data = response.json()
-                    # Calculate estimated cost
-                    usage = data.get("usage", {})
-                    p_tokens = usage.get("prompt_tokens", 100)
-                    c_tokens = usage.get("completion_tokens", 150)
+                except ValueError:
+                    if response.status_code == 200:
+                        raise
+                    data = None
+                reported = _reported_tokens(data.get("usage") if isinstance(data, dict) else None)
+                p_tokens = c_tokens = None
+                est_cost = None
+                if reported is not None:
+                    p_tokens, c_tokens = reported
+                    actual_tokens = p_tokens + c_tokens
+                    reserved_tokens = input_bound + _MAX_OUTPUT_TOKENS
+                    if actual_tokens > reserved_tokens:
+                        logger.warning(
+                            "9router token overrun: reserved=%d reported=%d.",
+                            reserved_tokens, actual_tokens,
+                        )
+                    reconciler = self._usage_reconciler or reconcile_daily_attempt
+                    # Do not discard a received overrun when the HTTP deadline expires.
+                    # The idempotent, DB-only settlement can finish after this caller exits.
+                    settlement = asyncio.get_running_loop().run_in_executor(
+                        None, _settle_usage, reconciler, attempt_id, actual_tokens
+                    )
+                    try:
+                        settled = await asyncio.wait_for(
+                            asyncio.shield(settlement),
+                            timeout=max(0.0, deadline - time.monotonic()),
+                        )
+                    except TimeoutError:
+                        logger.warning("9router usage settlement pending at request deadline.")
+                        last_error_code = 500
+                        break
+                    if not settled:
+                        # In particular, erasure may have removed the ticket in flight.
+                        logger.warning("9router usage settlement found no active reservation.")
+                        last_error_code = 500
+                        break
                     est_cost = (p_tokens * 0.0000005) + (c_tokens * 0.0000015)
                     self.budget.record_spend(est_cost)
 
+                if response.status_code == 200:
+                    if not isinstance(data, dict):
+                        raise ValueError("Invalid provider response.")
                     self._record_telemetry(
                         duration_ms=duration_ms,
                         status_code=200,
