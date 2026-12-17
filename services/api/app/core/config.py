@@ -28,8 +28,14 @@ class Settings(BaseSettings):
         default="", validation_alias=AliasChoices("NINEROUTER_API_KEY", "NINE_ROUTER_API_KEY")
     )
     NINEROUTER_MODEL: str = "ag/gemini-2.5-flash"
-    NINEROUTER_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0, le=60)
+    # A routed combo can take well over 15s: the measured combo latency on the
+    # local 9router was 14.1s for a tiny prompt. The ceiling is 120s so a slow
+    # reasoning model plus one retry still fits inside a single deadline.
+    NINEROUTER_TIMEOUT_SECONDS: float = Field(default=45.0, gt=0, le=120)
     NINEROUTER_MAX_RETRIES: int = Field(default=2, ge=0, le=3)
+    # Upper bound on completion tokens. Reasoning models spend much of this on
+    # internal reasoning; 2048 is ample for the study-plan JSON shape.
+    NINEROUTER_MAX_OUTPUT_TOKENS: int = Field(default=2048, ge=256, le=8192)
     NINEROUTER_GLOBAL_DAILY_CALLS: int = Field(default=1000, ge=0, le=100000)
     NINEROUTER_STUDENT_DAILY_CALLS: int = Field(default=20, ge=0, le=10000)
     NINEROUTER_GLOBAL_DAILY_RESERVED_USD: Decimal = Field(
