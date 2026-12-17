@@ -19,6 +19,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -27,12 +28,23 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from app.core.backup_encryption import (
+    BackupKeyProvider,
+    InMemoryBackupKeyProvider,
+    decrypt_backup_bytes,
+    encrypt_backup_bytes,
+    verify_sidecar,
+    write_sidecar,
+)
 from app.core.field_encryption import InMemoryKeyProvider, KeyProvider, decrypt_field, encrypt_field
 from scripts.migrate import apply_migrations
 from scripts.migrate_check import require_test_database
 from scripts.verify_restore import fingerprint
 
 logger = logging.getLogger(__name__)
+
+# Default restore-time budget; overridable for tests and for a slower host.
+DEFAULT_RTO_CEILING_SECONDS = 120.0
 
 
 def get_base_dsn() -> str:
@@ -358,7 +370,11 @@ def run_restore(dump_file: Path, db_name: str, conn_info: dict) -> None:
     raise RuntimeError("Neither compatible host pg_restore nor docker pg_restore succeeded.")
 
 
-def execute_drill() -> dict:
+def execute_drill(
+    *,
+    backup_keys: BackupKeyProvider | None = None,
+    rto_ceiling_seconds: float = DEFAULT_RTO_CEILING_SECONDS,
+) -> dict:
     base_dsn = get_base_dsn()
     run_id = uuid4().hex
     source_db = f"kunkor_backup_source_{run_id}_test"
@@ -366,15 +382,29 @@ def execute_drill() -> dict:
     source_url = build_db_url(base_dsn, source_db)
     target_url = build_db_url(base_dsn, target_db)
 
+    if backup_keys is None:
+        # Per-run synthetic backup key. The drill never reads real key material.
+        backup_kid = "kunkor-backup-v1:backup-drill"
+        backup_keys = InMemoryBackupKeyProvider({backup_kid: secrets.token_bytes(32)}, backup_kid)
+
+    phases: dict[str, float] = {}
     created_databases: list[str] = []
     temp_dir: str | None = None
     drill_error: BaseException | None = None
+    # Bound before the try block: the success payload below reads them, and mypy
+    # must not treat them as possibly-undefined.
+    encrypted_file = Path("unset")
+    encrypted_size_bytes: int | None = None
+    total_recovery_seconds = 0.0
     try:
         # Track only successful allocations; never drop a pre-existing database.
         for db_name in (source_db, target_db):
             create_database(base_dsn, db_name)
             created_databases.append(db_name)
+        # 0700 by construction: the decrypted dump lives here, so no other
+        # account on the host may read or traverse it.
         temp_dir = tempfile.mkdtemp(prefix="kunkor_backup_drill_")
+        os.chmod(temp_dir, 0o700)
 
         # Step 2: Apply migrations on source
         applied_migrations = apply_migrations(source_url)
@@ -388,20 +418,39 @@ def execute_drill() -> dict:
         provider = InMemoryKeyProvider({kid: secrets.token_bytes(32)}, kid)
         seed_stats = seed_synthetic_data(source_url, provider=provider)
 
-        # Step 4: Dump source database using pg_dump
+        # Step 4: Dump source database using pg_dump, then encrypt at rest.
         dump_file = Path(temp_dir) / "kunkor_source.dump"
+        encrypted_file = Path(temp_dir) / "kunkor_source.dump.enc"
 
         src_info = conninfo_to_dict(source_url)
+        started = time.perf_counter()
         run_dump(dump_file, source_db, src_info)
+        phases["dump"] = time.perf_counter() - started
 
         dump_size_bytes = dump_file.stat().st_size
         assert dump_size_bytes > 0, "Dump file is empty!"
 
-        # Step 5: Restore into target database using pg_restore
+        # Encrypt the dump, write a sidecar checksum, then remove the plaintext.
+        encrypted_file.write_bytes(
+            encrypt_backup_bytes(dump_file.read_bytes(), provider=backup_keys)
+        )
+        write_sidecar(encrypted_file)
+        # Record the size now: the temp dir is removed in `finally`, so the
+        # success payload cannot stat it later.
+        encrypted_size_bytes = encrypted_file.stat().st_size
+        dump_file.unlink()
+
+        # Step 5: Verify the sidecar checksum, decrypt, and restore into target.
+        started = time.perf_counter()
+        verify_sidecar(encrypted_file)
+        restored_plain = decrypt_backup_bytes(encrypted_file.read_bytes(), provider=backup_keys)
+        dump_file.write_bytes(restored_plain)
         tgt_info = conninfo_to_dict(target_url)
         run_restore(dump_file, target_db, tgt_info)
+        phases["restore"] = time.perf_counter() - started
 
         # Step 6: Verify exact fingerprints using verify_restore.fingerprint()
+        started = time.perf_counter()
         source_fp = fingerprint(source_url)
         target_fp = fingerprint(target_url)
 
@@ -409,6 +458,15 @@ def execute_drill() -> dict:
             f"Fingerprint mismatch between source and restored databases!\n"
             f"Source: {source_fp}\nTarget: {target_fp}"
         )
+        phases["verify"] = time.perf_counter() - started
+
+        # Restore-time recovery objective: dump+restore+verify must fit the budget.
+        total_recovery_seconds = phases["dump"] + phases["restore"] + phases["verify"]
+        if total_recovery_seconds > rto_ceiling_seconds:
+            raise AssertionError(
+                f"Recovery time {total_recovery_seconds:.3f}s exceeded the ceiling "
+                f"of {rto_ceiling_seconds:.3f}s."
+            )
 
         # Step 7: Verify runtime functionality on restored database
         with psycopg.connect(target_url) as conn:
@@ -481,6 +539,9 @@ def execute_drill() -> dict:
         "target_database": target_db,
         "dump_format": "pg_dump -Fc (custom compressed)",
         "dump_size_bytes": dump_size_bytes,
+        "encrypted_artifact_bytes": encrypted_size_bytes,
+        "backup_encryption": "AES-256-GCM (kunkor-backup-v1)",
+        "artifact_checksum_verified": True,
         "applied_migrations": applied_migrations,
         "seeded_records": seed_stats,
         "tables_fingerprinted": len(source_fp) - 2,
@@ -489,6 +550,10 @@ def execute_drill() -> dict:
         "constraints_verified_match": source_fp["_constraints"] == target_fp["_constraints"],
         "restored_runtime_query_test": "PASS",
         "restored_append_only_enforcement_test": "PASS",
+        "phase_duration_ms": {name: round(seconds * 1000, 3) for name, seconds in phases.items()},
+        "recovery_total_ms": round(total_recovery_seconds * 1000, 3),
+        "rto_ceiling_ms": round(rto_ceiling_seconds * 1000, 3),
+        "rto_within_ceiling": True,
     }
 
 

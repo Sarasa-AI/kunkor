@@ -28,7 +28,7 @@ However, **a release candidate cannot be declared "Production-Ready" merely from
 | **AI Reliability** | 9router Client | ⚠️ SYNTHETIC ONLY | Bounded timeouts, retries, 429 backoff, and rule fallback verified via mocks. Live network integration UNVERIFIED. |
 | **Telegram Transport** | Webhook & Outbox | ⚠️ SYNTHETIC ONLY | Deduplication, identity linking, and outbox enqueueing pass ASGI tests. Live sendMessage UNVERIFIED. |
 | **Pedagogical Quality**| Offline Plan Evaluation | ⚠️ SYNTHETIC ONLY | 7/9 available cases pass validator with 100% weak-subject coverage. Educational usefulness UNVERIFIED by human experts. |
-| **Disaster Recovery** | Backup & Restore Proof | ❌ UNEXECUTED | Fingerprint verification script `verify_restore.py` exists, but live `pg_dump`/`pg_restore` execution drill between loopback databases has not been run. |
+| **Disaster Recovery** | Backup & Restore Proof | ⚠️ CI-VERIFIED (off-site OPEN) | The drill runs in CI on every push: real `pg_dump`/`pg_restore` between two disposable loopback databases, SHA-256 fingerprint/trigger/constraint comparison, encrypted artifact with verified checksum sidecar, and timed phases inside an RTO ceiling. Live off-site backup target, retention schedule and restore rehearsal from that target remain UNEXECUTED under D-05. |
 | **Pilot Operations** | Controlled Real Pilot | ❌ BLOCKED | Phase 7 runbook complete (`PHASE_7_PILOT_RUNBOOK.md`); live execution blocked pending explicit owner credential and cohort authorization. |
 
 ---
@@ -90,11 +90,15 @@ To advance this Release Candidate to `COMPLETED`:
    - Stage and commit current working tree changes.
    - Run remote CI on GitHub Actions and record successful green run.
 
-2. **Database Backup & Restoration Execution Drill (Phase 6):**
-   - Seed test database with full synthetic records.
-   - Run `pg_dump` to create a backup file.
-   - Restore into a clean target test database via `pg_restore`.
-   - Run `python -m scripts.verify_restore` and confirm exit code 0 and matching SHA-256 fingerprints.
+2. **Database Backup & Restoration Execution Drill (Phase 6) — CI-VERIFIED, off-site OPEN:**
+   - ✅ The drill now runs on every CI run as `tests/test_backup_restore.py`:
+     synthetic seed, real `pg_dump -Fc`, AES-256-GCM encryption with a checksum
+     sidecar, `pg_restore` into a clean target database, SHA-256
+     fingerprint/trigger/constraint comparison, append-only enforcement on the
+     restored database, and timed phases asserted against an RTO ceiling.
+   - ⬜ **Still open:** a live off-site backup target, a retention/rotation
+     schedule, and a restore rehearsal *from that off-site copy*. These depend on
+     the hosting decision (D-05) and are not claimed by the CI drill.
 
 3. **Owner Authorization for Phase 7 (Pilot):**
    - Receive explicit owner authorization with dedicated bot token, 9router credentials, and pilot cohort (≤5 students).
@@ -104,5 +108,9 @@ To advance this Release Candidate to `COMPLETED`:
 
 ## 5. Current Gate Verdict
 
-**Status: IN_PROGRESS.**  
-The technical implementation is complete and synthetically verified. Final release sign-off is held pending the live database restore verification drill and owner-authorized pilot execution.
+**Status: IN_PROGRESS.**
+The technical implementation is complete and synthetically verified. The backup
+and restore drill is CI-verified on disposable loopback databases (encrypted
+artifact, verified checksum, timed against an RTO ceiling). Final release sign-off
+is still held pending: a live off-site backup target and restore rehearsal from it
+(D-05), and owner-authorized pilot execution.
