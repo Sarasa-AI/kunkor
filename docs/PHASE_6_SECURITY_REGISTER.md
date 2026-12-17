@@ -247,3 +247,27 @@
   in memory, so multi-gigabyte dumps would need streaming AEAD — a deliberate
   follow-up, not claimed here.
 - **Evidence:** [TASK-S4-02b](reports/TASK_S4_02B_DR_FRESHNESS_AND_ALERTING.md).
+
+### TASK-S4-04: student Telegram Mini App — **PARTIAL (TMA only)**
+
+- **Auth surface unchanged.** `/student` is a Telegram Mini App page. It sends
+  `Authorization: TMA <initData>`, verified by the existing
+  `require_student_access`; the proxy validates only header shape and forwards it
+  untouched. The 52-route authz matrix is unchanged and no new credential exists.
+- **Proxy allowlist.** `apps/web/src/app/api/student/[...path]` permits only the
+  eight student endpoints (GET×5, PATCH×1, POST×2). `/admin`, `/content`,
+  `/operations`, `/telegram/webhook` and traversal paths return 404 before any
+  fetch; `X-Admin-Api-Key` and `cookie` are never forwarded; same-origin enforced
+  on mutations; 64 KB cap; 10 s timeout; `no-store`; upstream diagnostics and
+  validation payloads are never reflected.
+- **Deferred — Option B (standalone browser login).** A cookie/password session
+  would add a new auth surface and require reopening the authz matrix. Not
+  implemented; explicitly out of scope. Opening `/student` outside Telegram shows
+  a Persian notice and no login form.
+- **Deferred — self-service erasure.** Erasure remains the operator CLI
+  `scripts/student_retention.py`. No HTTP endpoint was added.
+- **Untested:** no live Telegram Mini App session (no bot token here, live calls
+  off); the page has no automated DOM test — `lint`, `typecheck` and `build` are
+  the static coverage. The bot must be configured to open the Mini App URL before
+  students can reach it.
+- **Evidence:** [TASK-S4-04](reports/TASK_S4_04_STUDENT_TMA_WEBAPP.md).
