@@ -209,3 +209,41 @@
   Deployment, registry push, runtime secret injection, pod security context and
   base-image refresh cadence remain **OPEN**.
 - **Evidence:** [TASK-S4-03b](reports/TASK_S4_03B_PROD_IMAGES_AND_TRIVY.md).
+
+### TASK-S4-02b: DR, backup freshness and alerting — **PARTIAL (off-site OPEN)**
+
+- **Backup encryption at rest:** the drill's dump artifact is encrypted with
+  AES-256-GCM under a **separate key namespace** — `KUNKOR_BACKUP_KEYS` /
+  `KUNKOR_BACKUP_KEY_CURRENT`, key id prefix `kunkor-backup-v1:`. The backup
+  provider refuses a field key identifier, and the field provider rejects a
+  backup identifier, so the two keyrings cannot be silently interchanged. A backup
+  file contains every table, so reusing `KUNKOR_FIELD_KEYS` would make one leaked
+  key expose both live column values and every archived copy. Tests prove both
+  directions of that separation, plus wrong-key and tampered-ciphertext failures.
+- **Integrity before restore:** a `.sha256` sidecar is written next to the
+  encrypted artifact and verified **before** decrypt and before `pg_restore`.
+  A missing artifact, missing sidecar, malformed sidecar or checksum mismatch all
+  fail closed. The decrypted dump lives only in a `0700` temporary directory and
+  the drill removes it in `finally`, along with its two disposable databases.
+- **Freshness check:** `scripts/check_backup_freshness.py` takes
+  `--manifest` and `--max-age-hours` and exits 1 for stale, missing or invalid
+  manifests (including checksum mismatch against a listed artifact). Missing
+  artifacts are failures, not skips.
+- **Timed recovery:** `execute_backup_restore_drill.py` records
+  `phase_duration_ms` for `dump`, `restore`, `verify`, plus `recovery_total_ms`
+  and a configurable `rto_ceiling_ms` (default 120 000). Exceeding the ceiling
+  fails the drill, and cleanup still runs. Measured locally on PG16:
+  dump 73.41 ms, restore 113.48 ms, verify 20.20 ms, total 207.10 ms.
+- **Alert dispatch:** `app.core.alerts` defines an `AlertSink` protocol with an
+  in-memory test sink, a no-op sink and an append-only JSONL file sink; the
+  freshness check routes its failures through it. A raising sink becomes a
+  `False` delivery result and never changes the check's exit code. **No live
+  paging transport, on-call routing or off-site schedule is implemented** — that
+  stays behind D-05 (hosting, still `open`).
+- **Boundary:** the crypto, checksum and freshness logic is verified offline on
+  disposable PG16; the drill remains loopback-only synthetic data. An off-site
+  backup target, retention/rotation schedule, restore rehearsal from that target,
+  and on-call escalation are **OPEN**. The drill's encryption holds the artifact
+  in memory, so multi-gigabyte dumps would need streaming AEAD — a deliberate
+  follow-up, not claimed here.
+- **Evidence:** [TASK-S4-02b](reports/TASK_S4_02B_DR_FRESHNESS_AND_ALERTING.md).

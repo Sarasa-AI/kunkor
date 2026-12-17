@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     KUNKOR_FIELD_KEYS: dict[str, SecretStr] = Field(default_factory=dict, repr=False, exclude=True)
     KUNKOR_FIELD_KEY_CURRENT: str = ""
 
+    # Backup keys are a separate namespace on purpose: a backup artifact holds
+    # every table, so reusing the field keyring would let one leaked key expose
+    # both live column values and every archived copy.
+    KUNKOR_BACKUP_KEYS: dict[str, SecretStr] = Field(default_factory=dict, repr=False, exclude=True)
+    KUNKOR_BACKUP_KEY_CURRENT: str = ""
+
     # Admin & Operations configuration (Phase 5)
     ADMIN_API_KEY: str = ""
 
