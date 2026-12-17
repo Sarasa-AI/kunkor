@@ -11,7 +11,8 @@
     "test:healthz": "node --test tests/healthz.test.cjs",
     "test:healthz:runtime": "node --test tests/healthz-runtime.test.cjs",
     "test:contexts": "node --test tests/docker-contexts.test.cjs",
-    "test:content": "node --test tests/content-proxy.test.cjs"
+    "test:content": "node --test tests/content-proxy.test.cjs",
+    "test:student": "node --test tests/student-proxy.test.cjs"
   },
   "dependencies": {
     "next": "^15.5.28",

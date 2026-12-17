@@ -165,6 +165,10 @@ jobs:
         run: |
           cd apps/web && npm run test:content
 
+      - name: Test student TMA proxy allowlist and credential handling
+        run: |
+          cd apps/web && npm run test:student
+
       - name: Build Web and verify production health proxy
         run: |
           cd apps/web && npm run build && npm run test:healthz:runtime
