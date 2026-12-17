@@ -15,7 +15,7 @@ jobs:
       DATABASE_URL: postgresql://kunkor:kunkor_ci_password@127.0.0.1:5435/kunkor_test
     services:
       postgres:
-        image: postgres:16-alpine
+        image: mirror.gcr.io/library/postgres:16-alpine
         env:
           POSTGRES_DB: kunkor_test
           POSTGRES_USER: kunkor
