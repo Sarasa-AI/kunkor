@@ -7,7 +7,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "dataset_version": {"type": "integer", "minimum": 1},
-    "scope": {"enum": ["planning_only", "planning_and_api"]},
+    "scope": {"enum": ["planning_only", "planning_and_api", "planning_and_benchmark", "planning_and_api_and_benchmark"]},
     "synthetic_only": {"const": true},
     "passed": {"type": "boolean"},
     "summary": {
@@ -34,6 +34,17 @@
             "error_type": {"type": "string"}
           },
           "oneOf": [{"required": ["exit_code"]}, {"required": ["error_type"]}]
+        },
+        "advisor_supervisor_benchmark": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["passed"],
+          "properties": {
+            "passed": {"type": "boolean"},
+            "total": {"type": "integer", "minimum": 1},
+            "failed": {"type": "integer", "minimum": 0},
+            "error_type": {"type": "string"}
+          }
         }
       }
     },

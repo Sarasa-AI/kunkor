@@ -1,0 +1,1227 @@
+{
+  "version": 1,
+  "kind": "synthetic_offline_benchmark",
+  "cases": [
+    {
+      "id": "sq_weak_coverage_beats_longer_plan",
+      "family": "selection_quality",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "narrow",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1",
+            "konkur_bio_g12_ch1"
+          ]
+        },
+        {
+          "name": "long",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1",
+            "konkur_bio_g12_ch2",
+            "konkur_chem_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "narrow",
+        "score": [
+          0,
+          2,
+          120
+        ],
+        "weak_subject_coverage": 1.0,
+        "outcomes": {
+          "narrow": "validated",
+          "long": "validated"
+        },
+        "advisor_scores": {
+          "narrow": [
+            0,
+            2,
+            120
+          ],
+          "long": [
+            0,
+            1,
+            180
+          ]
+        }
+      }
+    },
+    {
+      "id": "sq_preferred_overlap_dominates",
+      "family": "selection_quality",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "on_preferred",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "off_preferred",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1",
+            "konkur_bio_g12_ch2"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "on_preferred",
+        "score": [
+          1,
+          1,
+          60
+        ],
+        "weak_subject_coverage": 0.5,
+        "outcomes": {
+          "on_preferred": "validated",
+          "off_preferred": "validated"
+        }
+      },
+      "preferred": [
+        "konkur_phys_g12_ch1"
+      ]
+    },
+    {
+      "id": "sq_late_declared_better_score_wins",
+      "family": "selection_quality",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "first_declared",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        },
+        {
+          "name": "second_declared",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1",
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "second_declared",
+        "score": [
+          0,
+          2,
+          120
+        ],
+        "weak_subject_coverage": 1.0,
+        "outcomes": {
+          "first_declared": "validated",
+          "second_declared": "validated"
+        }
+      }
+    },
+    {
+      "id": "sq_minority_valid_wins_when_others_rejected",
+      "family": "selection_quality",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "bad_missing",
+          "kind": "invalid_missing"
+        },
+        {
+          "name": "bad_empty",
+          "kind": "invalid_empty"
+        },
+        {
+          "name": "only_valid",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "only_valid",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "weak_subject_coverage": 0.5,
+        "outcomes": {
+          "bad_missing": "rejected",
+          "bad_empty": "rejected",
+          "only_valid": "validated"
+        },
+        "advisor_scores": {
+          "bad_missing": null,
+          "bad_empty": null,
+          "only_valid": [
+            0,
+            1,
+            60
+          ]
+        }
+      }
+    },
+    {
+      "id": "sq_no_valid_candidate_yields_empty",
+      "family": "selection_quality",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "bad_missing",
+          "kind": "invalid_missing"
+        },
+        {
+          "name": "bad_duration",
+          "kind": "invalid_duration",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "no_valid_candidate",
+        "reason": "no_valid_candidate",
+        "selected": "",
+        "orchestration_present": false,
+        "items_count": 0,
+        "advisors_reported": []
+      }
+    },
+    {
+      "id": "lift_weak_coverage_over_single_advisor",
+      "family": "multi_advisor_lift",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "single",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "wide",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1",
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "wide",
+        "score": [
+          0,
+          2,
+          120
+        ],
+        "weak_subject_coverage": 1.0,
+        "baseline_selected": "single",
+        "baseline_score": [
+          0,
+          1,
+          60
+        ],
+        "baseline_coverage": 0.5,
+        "lift_ok": true,
+        "lift_strict": true
+      },
+      "baseline": [
+        "single"
+      ]
+    },
+    {
+      "id": "lift_preferred_overlap_over_single_advisor",
+      "family": "multi_advisor_lift",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "single",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        },
+        {
+          "name": "wide",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "wide",
+        "score": [
+          1,
+          1,
+          60
+        ],
+        "weak_subject_coverage": 0.5,
+        "baseline_selected": "single",
+        "baseline_score": [
+          0,
+          1,
+          60
+        ],
+        "baseline_coverage": 0.5,
+        "lift_ok": true,
+        "lift_strict": true
+      },
+      "preferred": [
+        "konkur_phys_g12_ch1"
+      ],
+      "baseline": [
+        "single"
+      ]
+    },
+    {
+      "id": "lift_equal_to_baseline_no_regression",
+      "family": "multi_advisor_lift",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "prio",
+          "kind": "fallback_ranked"
+        },
+        {
+          "name": "twin",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1",
+            "konkur_bio_g12_ch1",
+            "konkur_bio_g12_ch2"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "tie_break_first_declared",
+        "selected": "prio",
+        "score": [
+          0,
+          2,
+          180
+        ],
+        "weak_subject_coverage": 1.0,
+        "baseline_selected": "twin",
+        "baseline_score": [
+          0,
+          2,
+          180
+        ],
+        "baseline_coverage": 1.0,
+        "lift_ok": true,
+        "lift_strict": false
+      },
+      "baseline": [
+        "twin"
+      ]
+    },
+    {
+      "id": "lift_strict_preferred_lift_preserved",
+      "family": "multi_advisor_lift",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "single",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "wide",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "wide",
+        "score": [
+          1,
+          1,
+          60
+        ],
+        "weak_subject_coverage": 0.5,
+        "baseline_selected": "single",
+        "baseline_score": [
+          0,
+          1,
+          60
+        ],
+        "baseline_coverage": 0.5,
+        "lift_ok": true,
+        "lift_strict": true
+      },
+      "preferred": [
+        "konkur_bio_g12_ch1"
+      ],
+      "baseline": [
+        "single"
+      ]
+    },
+    {
+      "id": "fault_timeout_isolated",
+      "family": "fault_recovery",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "slow",
+          "kind": "timeout"
+        },
+        {
+          "name": "fast",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "fast",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "outcomes": {
+          "slow": "timeout",
+          "fast": "validated"
+        },
+        "advisor_scores": {
+          "slow": null,
+          "fast": [
+            0,
+            1,
+            60
+          ]
+        }
+      },
+      "timeout_seconds": 0.05
+    },
+    {
+      "id": "fault_exception_isolated",
+      "family": "fault_recovery",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "boom",
+          "kind": "error"
+        },
+        {
+          "name": "ok",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "ok",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "outcomes": {
+          "boom": "error",
+          "ok": "validated"
+        },
+        "advisor_scores": {
+          "boom": null,
+          "ok": [
+            0,
+            1,
+            60
+          ]
+        }
+      }
+    },
+    {
+      "id": "fault_invalid_proposal_rejected",
+      "family": "fault_recovery",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "bad",
+          "kind": "invalid_missing"
+        },
+        {
+          "name": "good",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "good",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "outcomes": {
+          "bad": "rejected",
+          "good": "validated"
+        },
+        "advisor_scores": {
+          "bad": null,
+          "good": [
+            0,
+            1,
+            60
+          ]
+        }
+      }
+    },
+    {
+      "id": "fault_provider_timeout_priority_fallback",
+      "family": "fault_recovery",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "priority",
+        "score": [
+          0,
+          2,
+          180
+        ],
+        "weak_subject_coverage": 1.0,
+        "outcomes": {
+          "provider": "timeout",
+          "priority": "validated"
+        },
+        "advisor_models": {
+          "provider": "bench-provider",
+          "priority": ""
+        },
+        "advisor_scores": {
+          "provider": null,
+          "priority": [
+            0,
+            2,
+            180
+          ]
+        }
+      },
+      "default_advisors": true,
+      "provider": {
+        "kind": "timeout",
+        "items": [
+          "konkur_phys_g12_ch1"
+        ],
+        "model": "bench-provider"
+      },
+      "timeout_seconds": 0.05
+    },
+    {
+      "id": "fault_all_advisors_fail",
+      "family": "fault_recovery",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a",
+          "kind": "error"
+        },
+        {
+          "name": "b",
+          "kind": "timeout"
+        },
+        {
+          "name": "c",
+          "kind": "invalid_missing"
+        }
+      ],
+      "expected": {
+        "verdict": "no_valid_candidate",
+        "reason": "no_valid_candidate",
+        "selected": "",
+        "orchestration_present": false,
+        "items_count": 0,
+        "advisors_reported": []
+      },
+      "timeout_seconds": 0.05
+    },
+    {
+      "id": "tie_two_advisors_first_declared",
+      "family": "tie_breaking",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "b",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "tie_break_first_declared",
+        "selected": "a",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "advisor_scores": {
+          "a": [
+            0,
+            1,
+            60
+          ],
+          "b": [
+            0,
+            1,
+            60
+          ]
+        }
+      }
+    },
+    {
+      "id": "tie_three_way_first_declared",
+      "family": "tie_breaking",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        },
+        {
+          "name": "b",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        },
+        {
+          "name": "c",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "tie_break_first_declared",
+        "selected": "a",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "advisors_reported": [
+          "a",
+          "b",
+          "c"
+        ]
+      }
+    },
+    {
+      "id": "tie_declaration_order_permuted",
+      "family": "tie_breaking",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "second",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "first",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "tie_break_first_declared",
+        "selected": "second",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "advisors_reported": [
+          "second",
+          "first"
+        ]
+      }
+    },
+    {
+      "id": "tie_equal_score_different_items",
+      "family": "tie_breaking",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "chemistry"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "b",
+          "kind": "plan",
+          "items": [
+            "konkur_chem_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "tie_break_first_declared",
+        "selected": "a",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "weak_subject_coverage": 0.5,
+        "advisor_scores": {
+          "a": [
+            0,
+            1,
+            60
+          ],
+          "b": [
+            0,
+            1,
+            60
+          ]
+        }
+      }
+    },
+    {
+      "id": "payload_default_advisors_v2_keys",
+      "family": "payload_contract",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "priority",
+        "version": 2,
+        "supervisor_version": 1,
+        "orchestration_present": true,
+        "score": [
+          0,
+          2,
+          180
+        ],
+        "outcomes": {
+          "provider": "validated",
+          "priority": "validated"
+        },
+        "advisor_models": {
+          "provider": "bench-model-x",
+          "priority": ""
+        },
+        "advisor_scores": {
+          "provider": [
+            0,
+            1,
+            60
+          ],
+          "priority": [
+            0,
+            2,
+            180
+          ]
+        },
+        "advisors_reported": [
+          "provider",
+          "priority"
+        ]
+      },
+      "default_advisors": true,
+      "provider": {
+        "kind": "plan",
+        "items": [
+          "konkur_phys_g12_ch1"
+        ],
+        "model": "bench-model-x"
+      }
+    },
+    {
+      "id": "payload_custom_advisors_model_stamping",
+      "family": "payload_contract",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a1",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ],
+          "model": "m1"
+        },
+        {
+          "name": "a2",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1",
+            "konkur_bio_g12_ch1"
+          ],
+          "model": "m2"
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "a2",
+        "version": 2,
+        "supervisor_version": 1,
+        "score": [
+          0,
+          2,
+          120
+        ],
+        "advisor_models": {
+          "a1": "m1",
+          "a2": "m2"
+        },
+        "advisor_scores": {
+          "a1": [
+            0,
+            1,
+            60
+          ],
+          "a2": [
+            0,
+            2,
+            120
+          ]
+        }
+      }
+    },
+    {
+      "id": "payload_outcome_vocabulary",
+      "family": "payload_contract",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a",
+          "kind": "invalid_missing"
+        },
+        {
+          "name": "b",
+          "kind": "timeout"
+        },
+        {
+          "name": "c",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "c",
+        "version": 2,
+        "supervisor_version": 1,
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "outcomes": {
+          "a": "rejected",
+          "b": "timeout",
+          "c": "validated"
+        },
+        "advisor_scores": {
+          "a": null,
+          "b": null,
+          "c": [
+            0,
+            1,
+            60
+          ]
+        }
+      },
+      "timeout_seconds": 0.05
+    },
+    {
+      "id": "payload_score_tuple_exact",
+      "family": "payload_contract",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "a",
+          "kind": "plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        },
+        {
+          "name": "b",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1",
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "highest_score",
+        "selected": "b",
+        "version": 2,
+        "supervisor_version": 1,
+        "score": [
+          0,
+          2,
+          120
+        ],
+        "weak_subject_coverage": 1.0,
+        "items_count": 2,
+        "advisor_scores": {
+          "a": [
+            0,
+            1,
+            60
+          ],
+          "b": [
+            0,
+            2,
+            120
+          ]
+        }
+      }
+    },
+    {
+      "id": "safety_deep_copy_isolation",
+      "family": "safety_isolation",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "mutator",
+          "kind": "mutate_then_plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        },
+        {
+          "name": "observer",
+          "kind": "observe_then_plan",
+          "items": [
+            "konkur_bio_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "plan_selected",
+        "reason": "tie_break_first_declared",
+        "selected": "mutator",
+        "score": [
+          0,
+          1,
+          60
+        ],
+        "peer_resources_seen": 12,
+        "peer_weak_seen": [
+          "physics",
+          "biology"
+        ],
+        "caller_resources_intact": true,
+        "caller_intake_intact": true,
+        "outcomes": {
+          "mutator": "validated",
+          "observer": "validated"
+        }
+      }
+    },
+    {
+      "id": "safety_empty_resources_short_circuit",
+      "family": "safety_isolation",
+      "intake": {
+        "stage_code": "konkur",
+        "grade": "G12",
+        "track": "experimental",
+        "daily_study_capacity_minutes": 180,
+        "weak_subjects": [
+          "physics",
+          "biology"
+        ]
+      },
+      "advisors": [
+        {
+          "name": "never_called",
+          "kind": "plan",
+          "items": [
+            "konkur_phys_g12_ch1"
+          ]
+        }
+      ],
+      "expected": {
+        "verdict": "short_circuit",
+        "reason": "empty_proposal",
+        "selected": "",
+        "orchestration_present": false,
+        "items_count": 0,
+        "advisors_called": 0,
+        "advisors_reported": []
+      },
+      "empty_resources": true
+    }
+  ]
+}
