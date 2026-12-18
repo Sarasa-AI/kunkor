@@ -2,7 +2,7 @@
 
 **Authority:** Product Owner Master Prompt & Autonomous MVP Directives (2026-11-01).  
 **Architectural Baseline:** D-11 (Five Principles), ADR-0001 through ADR-0008.  
-**Explicit Exclusions:** D-04/age policies, payments, administrative UI creep, n8n, multi-agent product architecture, pgvector, microservices.
+**Explicit Exclusions:** D-04/age policies, payments, administrative UI creep, n8n direct DB access (a local n8n automation layer via authenticated backend APIs is authorized by D-18), multi-agent product architecture, pgvector, microservices.
 
 ---
 

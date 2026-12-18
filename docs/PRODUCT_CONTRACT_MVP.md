@@ -48,7 +48,7 @@ Current reconciliation: `PHASE_1_FINAL_COMPLETION_REPORT.md`; preserved original
 | OCR، اسکن کتاب، استخراج خودکار محتوا | محتوای از صفر با Publish کنترل‌شده |
 | داشبورد مدرسه/معلّم/پدر و مادر | تمرکز روی دانش‌آموز |
 | اپلیکیشن بومی iOS/Android | تلگرام ۲۴/۷ به عنوان کانال |
-| n8n، Zapier، میکروسرویس‌ها | Modular Monolith (FastAPI + Next.js + PostgreSQL) |
+| n8n، Zapier، میکروسرویس‌ها | Modular Monolith (FastAPI + Next.js + PostgreSQL). استثنا: لایهٔ اتوماسیون محلی n8n زیر `D-18` فقط از طریق APIهای بک‌اند احراز هویت‌شده و با اعتبارنامهٔ عملیاتی محدود مجاز است؛ دسترسی مستقیم n8n به دیتابیس و SaaSهای شخص ثالث مانند Zapier همچنان خارج از محدوده‌اند. |
 | محتوای تولید شده توسط LLM به عنوان منبع | Content Grounding: LLM منبع شمارش صفحه/تست نیست |
 
 ---
