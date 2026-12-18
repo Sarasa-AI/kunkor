@@ -313,7 +313,7 @@ async def test_prompt_contains_only_structured_context(sample_intake, sample_cat
     "options",
     [
         {"timeout_seconds": 0},
-        {"timeout_seconds": 61},
+        {"timeout_seconds": 121},
         {"max_retries": -1},
         {"max_retries": 4},
     ],

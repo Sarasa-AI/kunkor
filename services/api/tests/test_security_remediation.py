@@ -54,7 +54,7 @@ def test_provider_credential_alias(monkeypatch):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("NINEROUTER_TIMEOUT_SECONDS", 0), ("NINEROUTER_TIMEOUT_SECONDS", 61),
+    ("NINEROUTER_TIMEOUT_SECONDS", 0), ("NINEROUTER_TIMEOUT_SECONDS", 121),
     ("NINEROUTER_MAX_RETRIES", -1), ("NINEROUTER_MAX_RETRIES", 4),
 ])
 def test_provider_limits_rejected(field, value):

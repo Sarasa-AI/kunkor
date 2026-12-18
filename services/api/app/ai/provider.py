@@ -31,7 +31,6 @@ logger = logging.getLogger("kunkor.ai")
 telemetry_logger = logging.getLogger("kunkor.telemetry.ai")
 PROVIDER_ADAPTER_VERSION = "phase1-2"
 PROMPT_VERSION = "study-plan-structured-1"
-_MAX_OUTPUT_TOKENS = 2048
 
 
 def _reported_tokens(usage: Any) -> tuple[int, int] | None:
@@ -186,13 +185,14 @@ class NineRouterProvider(AiProvider):
         timeout_sec = (
             timeout_seconds if timeout_seconds is not None else settings.NINEROUTER_TIMEOUT_SECONDS
         )
-        if not 0 < timeout_sec <= 60:
-            raise ValueError("timeout_seconds must be in (0, 60].")
+        if not 0 < timeout_sec <= 120:
+            raise ValueError("timeout_seconds must be in (0, 120].")
         self.timeout_seconds = timeout_sec
         retries = max_retries if max_retries is not None else settings.NINEROUTER_MAX_RETRIES
         if not isinstance(retries, int) or not 0 <= retries <= 3:
             raise ValueError("max_retries must be an integer in [0, 3].")
         self.max_retries = retries
+        self.max_output_tokens = settings.NINEROUTER_MAX_OUTPUT_TOKENS
         self.budget = budget or ProviderBudget()
         self._client = client
         self.usage_student_id: UUID | None = None
@@ -341,7 +341,12 @@ class NineRouterProvider(AiProvider):
                 {"role": "user", "content": json.dumps(sanitized)},
             ],
             "response_format": {"type": "json_object"},
-            "max_tokens": _MAX_OUTPUT_TOKENS,
+            "max_tokens": self.max_output_tokens,
+            # 9router@0.6.3 defaults to SSE for some providers (nvidia, cline):
+            # without this the response is `text/event-stream`, content is null
+            # and the text lands in `reasoning_content`. Sending stream=false is
+            # what makes the router answer with a plain application/json body.
+            "stream": False,
         }
         # This is a deployment contract for the exact routed model and chat template,
         # not a token estimate. The byte ceiling additionally rejects oversized wire
@@ -376,7 +381,7 @@ class NineRouterProvider(AiProvider):
                 reserver = self._usage_reserver or reserve_daily_attempt
                 attempt_id = await asyncio.wait_for(
                     asyncio.to_thread(
-                        reserver, student_id, input_bound, _MAX_OUTPUT_TOKENS
+                        reserver, student_id, input_bound, self.max_output_tokens
                     ),
                     timeout=remaining,
                 )
@@ -408,6 +413,22 @@ class NineRouterProvider(AiProvider):
 
                 duration_ms = (time.monotonic() - start_time) * 1000.0
 
+                # Check whether the response was served as SSE. The request
+                # explicitly asks for stream=false, so this is a contract breach
+                # rather than an expected format: report it as its own code and
+                # fall back instead of letting the JSON parse raise.
+                if response.status_code == 200:
+                    content_type = response.headers.get("content-type", "")
+                    if "text/event-stream" in content_type.lower():
+                        self._record_telemetry(
+                            duration_ms, 502, attempts, True, run_id=run_id
+                        )
+                        logger.error(
+                            "9router ignored stream=false and returned SSE; falling back."
+                        )
+                        last_error_code = 502
+                        break
+
                 try:
                     data = response.json()
                 except ValueError:
@@ -420,7 +441,7 @@ class NineRouterProvider(AiProvider):
                 if reported is not None:
                     p_tokens, c_tokens = reported
                     actual_tokens = p_tokens + c_tokens
-                    reserved_tokens = input_bound + _MAX_OUTPUT_TOKENS
+                    reserved_tokens = input_bound + self.max_output_tokens
                     if actual_tokens > reserved_tokens:
                         logger.warning(
                             "9router token overrun: reserved=%d reported=%d.",
@@ -464,6 +485,19 @@ class NineRouterProvider(AiProvider):
                     )
 
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "{}")
+                    if content is None:
+                        # Some reasoning models return `content: null` with the
+                        # text in `reasoning_content`. That is not valid plan
+                        # JSON, so record its own code and fall back rather than
+                        # crashing on json.loads(None).
+                        self._record_telemetry(
+                            duration_ms, 502, attempts, True, run_id=run_id
+                        )
+                        logger.error(
+                            "9router returned null message content; falling back."
+                        )
+                        last_error_code = 502
+                        break
                     parsed = json.loads(content)
                     proposal: dict[str, Any]
                     if isinstance(parsed, dict):
@@ -529,7 +563,18 @@ class NineRouterProvider(AiProvider):
                         await asyncio.sleep(min(delay, 2.0, max(0.0, deadline - time.monotonic())))
                         continue
 
-                # Non-retryable error (e.g. 400, 401, 500)
+                # Credential or billing failures are terminal: retrying cannot
+                # fix them and each retry burns budget. Report the code (401 or
+                # 402) and fall back immediately with zero retries.
+                if response.status_code in (401, 402):
+                    last_error_code = response.status_code
+                    logger.error(
+                        "9router returned HTTP %s (credential or billing); not retrying.",
+                        response.status_code,
+                    )
+                    break
+
+                # Non-retryable error (e.g. 400, 500)
                 last_error_code = response.status_code
                 logger.error("9router returned HTTP %s. Falling back.", response.status_code)
                 break
