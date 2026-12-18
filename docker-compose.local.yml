@@ -1,0 +1,137 @@
+# ============================================================================
+# Kunkor — Local Staging stack (single host, loopback-only)
+# ============================================================================
+# Standalone definition (does NOT extend docker-compose.yml) that brings the
+# full runtime stack up on a developer Mac against an untracked .env.local:
+#
+#   bash scripts/local/generate_local_env.sh
+#   docker compose -f docker-compose.local.yml --env-file .env.local up -d --build
+#   bash scripts/local/provision_roles.sh
+#
+# Every host port binds to 127.0.0.1 on a conflict-free port:
+#   PostgreSQL 16 -> 127.0.0.1:5435
+#   FastAPI       -> 127.0.0.1:8010
+#   Next.js web   -> 127.0.0.1:3002
+# The hardened production Dockerfiles (runtime UID 1001) are built and run
+# unmodified. The API and the outbox worker connect with the non-superuser
+# kunkor_runtime role; the schema owner (POSTGRES_USER) is used only by
+# scripts/local/provision_roles.sh for migrations and grants.
+#
+# Live integrations stay OFF by default: NINEROUTER_ENABLED=false and
+# TELEGRAM_DELIVERY_ENABLED=false are read from .env.local.
+# Runbook: docs/LOCAL_STAGING.md
+# ============================================================================
+
+name: kunkor-local-staging
+
+# Shared by api and outbox-worker. A container reaching the host 9router uses
+# host.docker.internal (127.0.0.1 inside the container is the container itself).
+x-kunkor-api-env: &kunkor-api-env
+  ENVIRONMENT: staging
+  PORT: "8000"
+  KUNKOR_ENV_FILE: ""
+  DATABASE_URL: "postgresql://kunkor_runtime:${KUNKOR_RUNTIME_PASSWORD:?run scripts/local/generate_local_env.sh}@db:5432/${POSTGRES_DB:-kunkor_local}"
+  ADMIN_API_KEY: "${ADMIN_API_KEY:?run scripts/local/generate_local_env.sh}"
+  KUNKOR_FIELD_KEYS: '${KUNKOR_FIELD_KEYS:?run scripts/local/generate_local_env.sh}'
+  KUNKOR_FIELD_KEY_CURRENT: "${KUNKOR_FIELD_KEY_CURRENT:?run scripts/local/generate_local_env.sh}"
+  KUNKOR_BACKUP_KEYS: '${KUNKOR_BACKUP_KEYS:?run scripts/local/generate_local_env.sh}'
+  KUNKOR_BACKUP_KEY_CURRENT: "${KUNKOR_BACKUP_KEY_CURRENT:?run scripts/local/generate_local_env.sh}"
+  NINEROUTER_ENABLED: "${NINEROUTER_ENABLED:-false}"
+  NINEROUTER_API_BASE: "${NINEROUTER_API_BASE:-http://host.docker.internal:20128}"
+  NINEROUTER_API_KEY: "${NINEROUTER_API_KEY:-}"
+  NINEROUTER_MODEL: "${NINEROUTER_MODEL:-nemo}"
+  NINEROUTER_TOKEN_BUDGET_MODEL: "${NINEROUTER_TOKEN_BUDGET_MODEL:-nemo}"
+  NINEROUTER_INPUT_TOKEN_UPPER_BOUND: "${NINEROUTER_INPUT_TOKEN_UPPER_BOUND:-16384}"
+  NINEROUTER_MAX_OUTPUT_TOKENS: "${NINEROUTER_MAX_OUTPUT_TOKENS:-2048}"
+  NINEROUTER_TIMEOUT_SECONDS: "${NINEROUTER_TIMEOUT_SECONDS:-45}"
+  NINEROUTER_MAX_RETRIES: "${NINEROUTER_MAX_RETRIES:-2}"
+  NINEROUTER_STUDENT_DAILY_TOKENS: "${NINEROUTER_STUDENT_DAILY_TOKENS:-20000}"
+  NINEROUTER_GLOBAL_DAILY_TOKENS: "${NINEROUTER_GLOBAL_DAILY_TOKENS:-50000}"
+  NINEROUTER_STUDENT_DAILY_CALLS: "${NINEROUTER_STUDENT_DAILY_CALLS:-20}"
+  NINEROUTER_GLOBAL_DAILY_CALLS: "${NINEROUTER_GLOBAL_DAILY_CALLS:-1000}"
+  NINEROUTER_STUDENT_DAILY_RESERVED_USD: "${NINEROUTER_STUDENT_DAILY_RESERVED_USD:-1}"
+  NINEROUTER_GLOBAL_DAILY_RESERVED_USD: "${NINEROUTER_GLOBAL_DAILY_RESERVED_USD:-10}"
+  NINEROUTER_ATTEMPT_COST_CEILING_USD: "${NINEROUTER_ATTEMPT_COST_CEILING_USD:-0.005}"
+  TELEGRAM_DELIVERY_ENABLED: "${TELEGRAM_DELIVERY_ENABLED:-false}"
+  TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+  TELEGRAM_WEBHOOK_SECRET: "${TELEGRAM_WEBHOOK_SECRET:-}"
+
+services:
+  db:
+    image: mirror.gcr.io/library/postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-kunkor}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?run scripts/local/generate_local_env.sh}"
+      POSTGRES_DB: "${POSTGRES_DB:-kunkor_local}"
+    ports:
+      - "127.0.0.1:${LOCAL_POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - local_db_data:/var/lib/postgresql/data
+      - ./services/api/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment: *kunkor-api-env
+    ports:
+      - "127.0.0.1:${LOCAL_API_PORT:-8010}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      INTERNAL_API_URL: http://api:8000
+      NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8010}"
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "127.0.0.1:${LOCAL_WEB_PORT:-3002}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  outbox-worker:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "-m", "app.workers.outbox_worker", "--interval", "2.0"]
+    environment: *kunkor-api-env
+    depends_on:
+      db:
+        condition: service_healthy
+    # The API image's HEALTHCHECK probes the HTTP /healthz route; this
+    # container runs a worker loop and serves nothing.
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  local_db_data:

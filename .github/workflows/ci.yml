@@ -299,6 +299,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validate local staging compose definition
+        run: |
+          set -euo pipefail
+          # Config-only gate: `config --quiet` parses the definition and fails on
+          # a syntax error, a missing variable or a bad interpolation without
+          # pulling, building or starting anything. The example env file carries
+          # placeholders only, so no real secret is needed to validate.
+          docker compose -f docker-compose.local.yml --env-file .env.local.example config --quiet
+
       - name: Build API production image
         run: |
           set -euo pipefail
