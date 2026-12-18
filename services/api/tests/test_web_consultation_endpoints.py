@@ -252,8 +252,13 @@ def test_web_intake_and_active_plan_lifecycle(test_student):
         proposal = decrypt_field("study_plans", "raw_proposal", row["id"],
                                  row["raw_proposal_enc"])
         decision = proposal["orchestration"]
-    assert decision["version"] == 1
+    assert decision["version"] == 2
     assert decision["outcomes"][decision["selected"]] == "validated"
+    assert decision["supervisor_version"] == 1
+    assert decision["rationale"] in {"highest_score", "tie_break_first_declared"}
+    assert {run["advisor"] for run in decision["advisors"]} == {"provider", "priority"}
+    assert "raw_proposal" not in data["plan"]
+    assert "orchestration" not in data["plan"]
 
     # 3. Read active plan back
     res_plan = client.get("/api/v1/consultation/active-plan", headers=headers)
