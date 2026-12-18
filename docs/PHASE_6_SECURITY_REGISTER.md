@@ -271,3 +271,27 @@
   the static coverage. The bot must be configured to open the Mini App URL before
   students can reach it.
 - **Evidence:** [TASK-S4-04](reports/TASK_S4_04_STUDENT_TMA_WEBAPP.md).
+
+### D-18: Stage 5 automation surface (n8n + `kunkor-operations-mcp`) — **OPEN (design)**
+
+- **Scope.** TASK-S5-02 authorizes a local n8n automation layer and an in-monolith
+  `kunkor-operations-mcp` adapter that call only authenticated, scoped Backend APIs.
+  The layer is proposal-only: it is not a database writer and holds zero direct
+  student DB access. All five governance boundaries (Data / Decision / Permission /
+  Integration / Automation ownership) remain in FastAPI + PostgreSQL.
+- **Credential boundary (must close before any live activation).** The four
+  workflows under `automation/n8n/workflows/` currently call `/api/v1/admin/*`
+  and `/healthz` with the shared `ADMIN_API_KEY`; TASK-S5-02 must replace that
+  with a least-privilege **scoped operations credential** (narrow route allowlist,
+  no admin key stored in n8n credentials, no student PII in workflow payloads or
+  logs). Until then the workflows stay local/mock only and live 9router/Telegram
+  stay OFF (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`).
+- **Authz surface.** Any new operations route or MCP-facing endpoint must be added
+  to the 52-route deny-by-default authz matrix with an explicit policy and covered
+  by tests; n8n must never reach `/api/v1/admin/*` directly.
+- **Status.** `OPEN / design` — closes when TASK-S5-02 lands with the scoped
+  credential, authz-matrix update and zero-direct-DB-access evidence. VPS hosting
+  (D-05) stays deferred post-budget; local staging (`docker-compose.local.yml`) is
+  the target environment for this register item.
+- **Evidence.** `docs/decisions.md` (D-18) · `docs/audit/N8N_ENV_VERIFICATION_REPORT.md`
+  · `infra/n8n/docker-compose.n8n.yml` · `automation/n8n/workflows/`.

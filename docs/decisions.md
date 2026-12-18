@@ -2,6 +2,19 @@
 
 وضعیت‌ها: `open` | `proposed` | `decided` | `superseded`
 
+## D-18 — مجوز Stage 5: مشاورهای موازی + Supervisor benchmark، و اتوماسیون n8n/MCP از مسیر APIهای بک‌اند (decided)
+
+- **تاریخ:** ۲۰۲۶-۱۲-۱۸ · **وضعیت:** `decided` · تأیید صریح مالک (هر PR جداگانه گیت می‌شود)
+- **زمینه:** Stage 4 فقط زیرساخت محدود برنامه‌ریزی را تحویل داد: دو استراتژی `provider`/`priority` و انتخاب با `max()` سه‌مؤلفه‌ای در `services/api/app/ai/orchestration.py`. فاز ۸ نقشه‌راه (Supervisor و ارزیابی) و اتوماسیون محلی n8n بدون مجوز صریح مانده بودند. این تصمیم دامنهٔ Stage 5 را می‌بندد و مرز آن را با D-05 روشن می‌کند.
+- **تصمیم ۱ — مجوز TASK-S5-01 (مشاورهای موازی + Supervisor با Benchmark):** اورکستراتور موجود می‌تواند چند مشاور موازی (fan-out با `asyncio.gather`، timeout و بودجهٔ هر مشاور) را اجرا کند و یک Supervisor امتیازدهی/انتخاب قابل‌ردیابی انجام دهد. مبنای معماری: ADR-0009 §2.1 (هفت نقش، از جمله چند مشاور برنامه‌ریزی و Supervisor/Evaluator)، §2.7 (هر مشاور و Supervisor باید موارد ارزیابی مستقل داشته باشند؛ Supervisor تنها با اثبات «کیفیت انتخاب» روی موارد بازبینی‌شده معتبر است)، §7 (معیارهای پذیرش)، ADR-6:30 (ثبت model/provider version در هر AgentRun و SupervisorDecision)، و ADR-4 (اعتبارسنجی قطعی؛ Supervisor نمی‌تواند Validator را بایپس کند).
+- **تصمیم ۲ — مجوز TASK-S5-02 (لایهٔ اتوماسیون n8n از طریق APIهای بک‌اند احراز هویت‌شده + `kunkor-operations-mcp`):** یک لایهٔ اتوماسیون محلی n8n و یک آداپتور `kunkor-operations-mcp` **داخل همان مونولیت** (نه میکروسرویس) مجاز است، مشروط به اینکه فقط APIهای بک‌اندِ احراز هویت‌شده و با دامنهٔ محدود را صدا بزنند. شواهد محیط n8n محلی: `docs/audit/N8N_ENV_VERIFICATION_REPORT.md`. چهار ورک‌فلوی موجود در `automation/n8n/workflows/` امروز `/api/v1/admin/*` و `/healthz` را با `ADMIN_API_KEY` مشترک صدا می‌زنند؛ TASK-S5-02 باید آن‌ها را به یک **اعتبارنامهٔ عملیاتی محدود (scoped operations credential)** با کمترین اختیار منتقل کند و کلید admin در credentialهای n8n قرار نگیرد.
+- **پنج مرز حاکمیت (قفل‌شده):** مالکیت Data / Decision / Permission / Integration / Automation همگی در **FastAPI + PostgreSQL** باقی می‌ماند. لایهٔ اتوماسیون (n8n و آداپتور MCP) فقط **پیشنهاددهنده** است، **نویسندهٔ DB نیست** و **فقط فراخوان API** است؛ **صفر دسترسی مستقیم به دیتابیس دانش‌آموز**، صفر دور زدن سرویس‌های دامنه، و صفر PII دانش‌آموز در payload ورک‌فلو/لاگ. احراز هویت و مجوز همچنان روی بک‌اند است.
+- **D-14 پذیرفته نمی‌شود:** تصمیم D-14 (شاخه‌های محلی و ادغام‌نشدهٔ `feat/multi-agent-org*`، ۴۷ کامیت عقب‌تر از `main`) مبنای این مجوز نیست و اتخاذ نمی‌شود. آن شاخه‌ها فقط مادهٔ خام برای بازنویسی/پورت مسیرمحور روی `main` هستند؛ ادغام مستقیم ممنوع است چون فایل‌های S4 (از جمله `apps/web/src/app/student/*` و مهاجرت‌های 0012..0017) را حذف می‌کنند.
+- **خارج از دامنه / معلق:** تأمین VPS و میزبانی (D-05) تا آماده‌شدن بودجه معلق است؛ ابتدا Local Staging محلی (`docker-compose.local.yml`). تماس زندهٔ 9router و Telegram تا مجوز جداگانه خاموش می‌ماند (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`)؛ فعال‌سازی زندهٔ اتوماسیون نیز گیت مالک جداگانه دارد. D-16 و D-17 بدون تغییر می‌مانند.
+- **شواهد:** `services/api/app/ai/orchestration.py` (خط پایهٔ Stage 4) · `docs/STAGE_EXECUTION_REPORT.md` (Stage 4) · `docs/audit/N8N_ENV_VERIFICATION_REPORT.md` · `infra/n8n/docker-compose.n8n.yml` · `automation/n8n/workflows/` · `docs/adr/ADR-0009.md` §2.1/§2.7/§7.
+
+---
+
 ## D-13 — Empty-to-grow content infrastructure (decided)
 
 - Date: 2026-11-05; explicit owner requirement.
@@ -101,6 +114,7 @@
 
 ### D-05 — میزبانی و زیرساخت
 - **وضعیت:** `open` — معماری قابل‌انتقال
+- **تعویق (D-18، ۲۰۲۶-۱۲-۱۸):** تأمین VPS تا آماده‌شدن بودجه معلق است؛ ابتدا Local Staging روی میزبان محلی (`docker-compose.local.yml`, `docs/LOCAL_STAGING.md`) بالا می‌آید. وضعیت `open` می‌ماند.
 
 ### D-07 — نقش AI در تصمیم
 - AI پیشنهاددهنده؛ Engine اعتبارسنج قیود سخت
@@ -113,6 +127,7 @@
 | کد | موضوع | وضعیت |
 |----|--------|--------|
 | D-10 | Vision Reset اولیه | `superseded` توسط D-12 |
+| D-18 | Stage 5: مشاورهای موازی + Supervisor benchmark و اتوماسیون n8n/MCP از API بک‌اند | `decided` |
 | D-15 | ترمیم طرح قطعی و آفلاین (TASK-S1 deviation) | `decided` |
 | D-16 | کمینه شواهد و دروازه‌بندی بازنگری خودکار (TASK-S2) | `decided` |
 | D-17 | بستن مرحلهٔ ۲ و مرز اقلام معوق (S2.5-01/02) | `decided` |

@@ -31,6 +31,8 @@ However, **a release candidate cannot be declared "Production-Ready" merely from
 | **Disaster Recovery** | Backup & Restore Proof | ⚠️ CI-VERIFIED (off-site OPEN) | The drill runs in CI on every push: real `pg_dump`/`pg_restore` between two disposable loopback databases, SHA-256 fingerprint/trigger/constraint comparison, encrypted artifact with verified checksum sidecar, and timed phases inside an RTO ceiling. Live off-site backup target, retention schedule and restore rehearsal from that target remain UNEXECUTED under D-05. |
 | **Pilot Operations** | Controlled Real Pilot | ❌ BLOCKED | Phase 7 runbook complete (`PHASE_7_PILOT_RUNBOOK.md`); live execution blocked pending explicit owner credential and cohort authorization. |
 
+> **Footnote (2026-12-18, D-18):** the "no n8n/multi-agent" text in the Core Architecture row is the historical 2026-11 gate record and is not rewritten. D-18 now authorizes TASK-S5-01 (parallel advisors + Supervisor benchmark) and TASK-S5-02 (local n8n automation layer + `kunkor-operations-mcp` via authenticated, scoped Backend APIs only).
+
 ---
 
 ## 3. Production Deployment Architecture (Reference)

@@ -91,3 +91,5 @@ Inspection of commits `8812c83`, `fdfe7de`, `3021241`:
 - **Out of Scope (Explicitly Isolated):**
   - Stage 0.5 implementations (`provider.py`, `validator.py`, `schemas/`, `test_9router_reliability.py`, `test_stage_05_validator.py`, D-11 inclusion).
   - Stage 1 implementations (Telegram, user onboarding, n8n, vector DB, supervisor).
+
+> **Note (2026-12-18, D-18):** this baseline is historical. Its "Out of Scope" line bundles n8n and supervisor with unrelated items; D-18 supersedes that exclusion for the local n8n automation layer (authenticated Backend APIs only) and the Stage 5 Supervisor/benchmark work. Vector DB (pgvector) and the rest remain out of scope.
