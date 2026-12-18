@@ -120,7 +120,7 @@ jobs:
           KUNKOR_ENV_FILE: ""
           NINEROUTER_ENABLED: "false"
           TELEGRAM_DELIVERY_ENABLED: "false"
-        run: python -m scripts.evaluate_plans --with-api --output "$RUNNER_TEMP/offline-scorecard.json"
+        run: python -m scripts.evaluate_plans --with-api --benchmark --output "$RUNNER_TEMP/offline-scorecard.json"
 
       - name: Upload offline consultation scorecard
         if: always()
