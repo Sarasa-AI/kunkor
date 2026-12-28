@@ -1,6 +1,7 @@
 import json
 import os
 from decimal import Decimal
+from secrets import compare_digest
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
@@ -8,6 +9,41 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.deployment import normalize_environment, validate_production_database_url
+
+# Scoped Operations API (D-18 / TASK-S5-02a). The vocabulary is fixed: a scope
+# token is never a wildcard, and an empty KUNKOR_OPERATIONS_SCOPES grants none.
+OPERATIONS_SCOPE_VOCABULARY: frozenset[str] = frozenset(
+    {"ops:health:read", "ops:outbox:read", "ops:audit:write"}
+)
+_OPERATIONS_KEY_MIN_LENGTH = 32
+_OPERATIONS_KEY_PLACEHOLDER_MARKERS = (
+    "change-me",
+    "changeme",
+    "replace-me",
+    "placeholder",
+    "example",
+    "dummy",
+    "kunkor_local_key",
+    "kunkor_admin_secret_key",
+)
+
+
+def parse_operations_scopes(raw: str) -> frozenset[str]:
+    """Parse the comma-separated scope allowlist, rejecting unknown tokens."""
+    tokens = {token.strip() for token in raw.split(",") if token.strip()}
+    if tokens - OPERATIONS_SCOPE_VOCABULARY:
+        raise ValueError("KUNKOR_OPERATIONS_SCOPES contains unknown scope tokens.")
+    return frozenset(tokens)
+
+
+def is_usable_operations_key(value: str) -> bool:
+    """Fail closed on empty, whitespace-padded, short or placeholder keys."""
+    if not value or value != value.strip():
+        return False
+    if len(value) < _OPERATIONS_KEY_MIN_LENGTH:
+        return False
+    lowered = value.lower()
+    return not any(marker in lowered for marker in _OPERATIONS_KEY_PLACEHOLDER_MARKERS)
 
 
 class Settings(BaseSettings):
@@ -73,6 +109,12 @@ class Settings(BaseSettings):
     # Admin & Operations configuration (Phase 5)
     ADMIN_API_KEY: str = ""
 
+    # Scoped Operations API (D-18, TASK-S5-02a). Off by default; the dedicated
+    # key is never ADMIN_API_KEY and the scope allowlist defaults to empty.
+    KUNKOR_OPERATIONS_ENABLED: bool = False
+    KUNKOR_OPERATIONS_API_KEY: str = ""
+    KUNKOR_OPERATIONS_SCOPES: str = ""
+
     # Resolved once at class creation so test, migration and CLI entry points in one
     # process agree. Tests set KUNKOR_ENV_FILE="" to ignore a developer's local .env.
     ENV_FILE: ClassVar[str | None] = os.getenv("KUNKOR_ENV_FILE", ".env") or None
@@ -111,6 +153,23 @@ class Settings(BaseSettings):
         if isinstance(v, list):
             return [str(x).strip() for x in v if str(x).strip()]
         return []
+
+    @model_validator(mode="after")
+    def validate_operations_configuration(self) -> "Settings":
+        if self.KUNKOR_OPERATIONS_SCOPES.strip():
+            parse_operations_scopes(self.KUNKOR_OPERATIONS_SCOPES)
+        if self.KUNKOR_OPERATIONS_ENABLED:
+            key = self.KUNKOR_OPERATIONS_API_KEY
+            if not is_usable_operations_key(key):
+                raise ValueError(
+                    "KUNKOR_OPERATIONS_API_KEY must be a non-placeholder secret of at least "
+                    "32 characters when operations are enabled."
+                )
+            if self.ADMIN_API_KEY and compare_digest(
+                key.encode("utf-8"), self.ADMIN_API_KEY.encode("utf-8")
+            ):
+                raise ValueError("KUNKOR_OPERATIONS_API_KEY must differ from ADMIN_API_KEY.")
+        return self
 
     @model_validator(mode="after")
     def validate_environment_and_credentials(self) -> "Settings":
