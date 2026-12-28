@@ -11,6 +11,7 @@ from app.modules.content.admin_router import router as content_admin_router
 from app.modules.content.router import router as content_router
 from app.modules.identity.router import router as identity_router
 from app.modules.operations.router import router as operations_router
+from app.modules.operations.scoped_router import router as scoped_operations_router
 
 app = FastAPI(
     title="Kunkor Educational Platform API",
@@ -26,6 +27,7 @@ app.include_router(content_router)
 app.include_router(content_admin_router)
 app.include_router(identity_router)
 app.include_router(operations_router)
+app.include_router(scoped_operations_router)
 
 install_private_access_logging()
 app.add_middleware(ContainHTTPFailures)
@@ -47,6 +49,7 @@ app.add_middleware(
         "Idempotency-Key",
         "X-Student-Id",
         "X-Admin-Api-Key",
+        "X-Kunkor-Operations-Key",
         "X-Telegram-Bot-Api-Secret-Token",
     ],
 )

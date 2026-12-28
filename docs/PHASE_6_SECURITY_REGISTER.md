@@ -272,26 +272,37 @@
   students can reach it.
 - **Evidence:** [TASK-S4-04](reports/TASK_S4_04_STUDENT_TMA_WEBAPP.md).
 
-### D-18: Stage 5 automation surface (n8n + `kunkor-operations-mcp`) — **OPEN (design)**
+### D-18: Stage 5 automation surface (n8n + `kunkor-operations-mcp`) — **PARTIAL — scoped ops API + MCP adapter landed; n8n workflows not yet migrated**
 
 - **Scope.** TASK-S5-02 authorizes a local n8n automation layer and an in-monolith
   `kunkor-operations-mcp` adapter that call only authenticated, scoped Backend APIs.
   The layer is proposal-only: it is not a database writer and holds zero direct
   student DB access. All five governance boundaries (Data / Decision / Permission /
   Integration / Automation ownership) remain in FastAPI + PostgreSQL.
-- **Credential boundary (must close before any live activation).** The four
-  workflows under `automation/n8n/workflows/` currently call `/api/v1/admin/*`
-  and `/healthz` with the shared `ADMIN_API_KEY`; TASK-S5-02 must replace that
-  with a least-privilege **scoped operations credential** (narrow route allowlist,
-  no admin key stored in n8n credentials, no student PII in workflow payloads or
-  logs). Until then the workflows stay local/mock only and live 9router/Telegram
-  stay OFF (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`).
+- **Landed (TASK-S5-02a, [report](reports/TASK_S5_02A_SCOPED_OPERATIONS_API.md)).**
+  Dedicated `X-Kunkor-Operations-Key` credential (`secrets.compare_digest`) with a
+  fixed scope vocabulary (`ops:health:read`, `ops:outbox:read`, `ops:audit:write`) in
+  `KUNKOR_OPERATIONS_SCOPES`; fail-closed `503`/`401`/`403`; production config
+  refuses an unusable key or one equal to `ADMIN_API_KEY`. Three routes under
+  `/api/v1/operations` (health, aggregate-only outbox health, append-only audit event
+  with forced `student_id`/`actor_user_id = NULL`) plus the allowlisted in-monolith
+  MCP adapter (`services/api/app/modules/operations/mcp_adapter.py`). Authz matrix
+  moved `52 -> 55` routes, 100% deny-by-default. Existing `/api/v1/admin/*` routes and
+  `require_admin_auth` are untouched.
+- **Credential boundary (remaining).** The four workflows under
+  `automation/n8n/workflows/` still call `/api/v1/admin/*` and `/healthz` with the
+  shared `ADMIN_API_KEY`; migrating them to the scoped operations credential and
+  keeping the admin key out of n8n credentials is the remaining part of D-18. Until
+  then the workflows stay local/mock only and live 9router/Telegram stay OFF
+  (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`).
 - **Authz surface.** Any new operations route or MCP-facing endpoint must be added
-  to the 52-route deny-by-default authz matrix with an explicit policy and covered
+  to the 55-route deny-by-default authz matrix with an explicit policy and covered
   by tests; n8n must never reach `/api/v1/admin/*` directly.
-- **Status.** `OPEN / design` — closes when TASK-S5-02 lands with the scoped
-  credential, authz-matrix update and zero-direct-DB-access evidence. VPS hosting
-  (D-05) stays deferred post-budget; local staging (`docker-compose.local.yml`) is
-  the target environment for this register item.
+- **Status.** `PARTIAL — scoped ops API + MCP adapter landed; n8n workflows not yet
+  migrated` — closes when the n8n workflows move to the scoped credential with
+  zero-direct-DB-access evidence. VPS hosting (D-05) stays deferred post-budget;
+  local staging (`docker-compose.local.yml`) is the target environment for this
+  register item.
 - **Evidence.** `docs/decisions.md` (D-18) · `docs/audit/N8N_ENV_VERIFICATION_REPORT.md`
-  · `infra/n8n/docker-compose.n8n.yml` · `automation/n8n/workflows/`.
+  · `infra/n8n/docker-compose.n8n.yml` · `automation/n8n/workflows/` ·
+  `docs/reports/TASK_S5_02A_SCOPED_OPERATIONS_API.md`.
