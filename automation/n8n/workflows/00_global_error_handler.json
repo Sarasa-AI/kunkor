@@ -47,7 +47,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.N8N_INTERNAL_KUNKOR_API_URL || 'http://api:8000'}}/api/v1/admin/audit-logs",
+        "url": "={{$env.N8N_INTERNAL_KUNKOR_API_URL || 'http://api:8000'}}/api/v1/operations/audit-events",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendHeaders": true,
@@ -60,6 +60,10 @@
             {
               "name": "X-Kunkor-Source",
               "value": "n8n-error-handler"
+            },
+            {
+              "name": "X-Kunkor-Operations-Key",
+              "value": ""
             }
           ]
         },

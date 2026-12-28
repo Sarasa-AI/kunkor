@@ -55,6 +55,12 @@ x-kunkor-api-env: &kunkor-api-env
   TELEGRAM_DELIVERY_ENABLED: "${TELEGRAM_DELIVERY_ENABLED:-false}"
   TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
   TELEGRAM_WEBHOOK_SECRET: "${TELEGRAM_WEBHOOK_SECRET:-}"
+  # Scoped Operations API: fail-closed (disabled with empty key/scopes) by default.
+  # Opt in locally with KUNKOR_OPERATIONS_ENABLED=true, a key >=32 chars distinct from
+  # ADMIN_API_KEY, and KUNKOR_OPERATIONS_SCOPES=ops:health:read,ops:outbox:read,ops:audit:write.
+  KUNKOR_OPERATIONS_ENABLED: "${KUNKOR_OPERATIONS_ENABLED:-false}"
+  KUNKOR_OPERATIONS_API_KEY: "${KUNKOR_OPERATIONS_API_KEY:-}"
+  KUNKOR_OPERATIONS_SCOPES: "${KUNKOR_OPERATIONS_SCOPES:-}"
 
 services:
   db:

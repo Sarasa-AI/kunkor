@@ -200,3 +200,35 @@ curl -sS -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
 ```bash
 docker compose -f docker-compose.local.yml --env-file .env.local.example config --quiet
 ```
+
+## Scoped Operations API (local opt-in)
+
+- **Fail-closed defaults:** `KUNKOR_OPERATIONS_ENABLED=false`,
+  `KUNKOR_OPERATIONS_API_KEY` empty, and `KUNKOR_OPERATIONS_SCOPES` empty; the
+  API returns `503` until enabled.
+- **Opt-in steps:** run `scripts/local/generate_local_env.sh --force` (it now
+  writes a distinct `KUNKOR_OPERATIONS_API_KEY`, `>=32` chars, never printed),
+  set `KUNKOR_OPERATIONS_ENABLED=true` and
+  `KUNKOR_OPERATIONS_SCOPES=ops:health:read,ops:outbox:read,ops:audit:write`,
+  then restart the `api` service:
+  ```bash
+  docker compose -f docker-compose.local.yml --env-file .env.local up -d api
+  ```
+- **Caller authentication:** automation callers must send the header
+  `X-Kunkor-Operations-Key`. The shared `ADMIN_API_KEY` is rejected (`401`) on
+  `/api/v1/operations/*`, and the operations key is rejected on
+  `/api/v1/admin/*` (`403`).
+- **Status code behavior:** `401` for a missing or wrong key, `403` for a valid
+  key without the required scope, and `503` when disabled or misconfigured.
+- **n8n workflow status:** workflow `00_global_error_handler` targets
+  `POST /api/v1/operations/audit-events` with the `X-Kunkor-Operations-Key`
+  header; workflows `01` and `02` are unchanged; workflow
+  `03_human_approval_notification_template` is `DEFERRED/QUARANTINED` and still
+  points at the legacy admin outbox route (no new outbox-retry endpoint is added
+  in this change).
+- **MCP adapter scope:** `mcp_adapter.py` exposes an in-process registry only;
+  a stdio/JSON-RPC entrypoint, `org/` and `tools/org-dashboard/` ports are
+  deferred post-pilot.
+- **Current runtime state:** no deployment, no live 9router, and no Telegram
+  delivery (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`).
+````

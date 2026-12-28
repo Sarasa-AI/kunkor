@@ -272,7 +272,7 @@
   students can reach it.
 - **Evidence:** [TASK-S4-04](reports/TASK_S4_04_STUDENT_TMA_WEBAPP.md).
 
-### D-18: Stage 5 automation surface (n8n + `kunkor-operations-mcp`) — **PARTIAL — scoped ops API + MCP adapter landed; n8n workflows not yet migrated**
+### D-18: Stage 5 automation surface (n8n + `kunkor-operations-mcp`) — **PARTIAL — scoped ops API + MCP adapter landed (PR #24); n8n workflow 00 migrated; 01/02 unchanged; 03 deferred/quarantined; stdio MCP entrypoint and org/ tools/ ports deferred post-pilot**
 
 - **Scope.** TASK-S5-02 authorizes a local n8n automation layer and an in-monolith
   `kunkor-operations-mcp` adapter that call only authenticated, scoped Backend APIs.
@@ -289,20 +289,16 @@
   MCP adapter (`services/api/app/modules/operations/mcp_adapter.py`). Authz matrix
   moved `52 -> 55` routes, 100% deny-by-default. Existing `/api/v1/admin/*` routes and
   `require_admin_auth` are untouched.
-- **Credential boundary (remaining).** The four workflows under
-  `automation/n8n/workflows/` still call `/api/v1/admin/*` and `/healthz` with the
-  shared `ADMIN_API_KEY`; migrating them to the scoped operations credential and
-  keeping the admin key out of n8n credentials is the remaining part of D-18. Until
-  then the workflows stay local/mock only and live 9router/Telegram stay OFF
-  (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`).
+- **00 MIGRATED — `POST /api/v1/operations/audit-events` with `X-Kunkor-Operations-Key` (`201`).**
+- **01 UNCHANGED — webhook bridge + `GET /healthz` only.**
+- **02 UNCHANGED — mock 9router adapter, no backend admin routes.**
+- **03 DEFERRED/QUARANTINED — still posts an audit-shaped payload to the legacy `/api/v1/admin/outbox/retry`; not migrated in PR-F because no scoped outbox-retry write endpoint exists or is authorized; tracked with a reason and a D-18 link (`docs/decisions.md` (D-18)).**
+- **`mcp_adapter.py` stdio/JSON-RPC, `org/` and `tools/org-dashboard/` ports deferred post-pilot.**
 - **Authz surface.** Any new operations route or MCP-facing endpoint must be added
   to the 55-route deny-by-default authz matrix with an explicit policy and covered
   by tests; n8n must never reach `/api/v1/admin/*` directly.
-- **Status.** `PARTIAL — scoped ops API + MCP adapter landed; n8n workflows not yet
-  migrated` — closes when the n8n workflows move to the scoped credential with
-  zero-direct-DB-access evidence. VPS hosting (D-05) stays deferred post-budget;
-  local staging (`docker-compose.local.yml`) is the target environment for this
-  register item.
+- **Status.** `PARTIAL — scoped ops API + MCP adapter landed (PR #24); n8n workflow 00 migrated; 01/02 unchanged; 03 deferred/quarantined; stdio MCP entrypoint and org/ tools/ ports deferred post-pilot` — 00 MIGRATED, 03 DEFERRED/QUARANTINED per `docs/decisions.md` (D-18). Closes when remaining quarantined workflows move off legacy admin routes with zero-direct-DB-access evidence. Live 9router and Telegram remain OFF (`NINEROUTER_ENABLED=false`, `TELEGRAM_DELIVERY_ENABLED=false`). VPS hosting (D-05) stays deferred post-budget; local staging (`docker-compose.local.yml`) is the target environment for this register item.
 - **Evidence.** `docs/decisions.md` (D-18) · `docs/audit/N8N_ENV_VERIFICATION_REPORT.md`
   · `infra/n8n/docker-compose.n8n.yml` · `automation/n8n/workflows/` ·
   `docs/reports/TASK_S5_02A_SCOPED_OPERATIONS_API.md`.
+````
