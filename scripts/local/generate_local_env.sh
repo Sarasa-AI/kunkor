@@ -52,6 +52,16 @@ out = sys.argv[1]
 def hex_secret(nbytes: int = 24) -> str:
     return secrets.token_hex(nbytes)
 
+def distinct_hex_secret(other: str, nbytes: int = 24, max_attempts: int = 16) -> str:
+    for _ in range(max_attempts):
+        candidate = hex_secret(nbytes)
+        if candidate != other:
+            return candidate
+    raise RuntimeError("failed to generate a distinct secret")
+
+admin_api_key = hex_secret()
+operations_api_key = distinct_hex_secret(admin_api_key)
+
 field_kid = "kunkor-field-v1:local-1"
 backup_kid = "kunkor-backup-v1:local-1"
 field_key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
@@ -74,9 +84,14 @@ values = [
     ("KUNKOR_OPERATOR_PASSWORD", hex_secret()),
     ("", None),
     ("# --- Application credentials", None),
-    ("ADMIN_API_KEY", hex_secret()),
+    ("ADMIN_API_KEY", admin_api_key),
     ("TELEGRAM_WEBHOOK_SECRET", hex_secret()),
     ("TELEGRAM_BOT_TOKEN", ""),
+    ("", None),
+    ("# --- Scoped operations credentials (OFF by default; fail-closed)", None),
+    ("KUNKOR_OPERATIONS_API_KEY", operations_api_key),
+    ("KUNKOR_OPERATIONS_ENABLED", "false"),
+    ("KUNKOR_OPERATIONS_SCOPES", ""),
     ("", None),
     ("# --- Field encryption keyring (kunkor-field-v1 namespace)", None),
     ("KUNKOR_FIELD_KEYS", json.dumps({field_kid: field_key}, separators=(",", ":"))),
